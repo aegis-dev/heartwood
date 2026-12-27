@@ -31,17 +31,19 @@ pub struct Form {
     /// None for a file that is still to be made
     id: Option<String>,
     before: Values,
+    /// The text of the file when editing began
+    note: String,
     fields: Vec<(Field, Entity<InputState>)>,
     sex: String,
     deceased: bool,
-    body: Entity<TextareaState>,
+    pub body: Entity<TextareaState>,
 }
 
 impl Form {
     fn new(folder: &'static str, id: Option<String>, note: &str, window: &mut Window, cx: &mut Cx) -> Self {
         let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 24).default_value(note.to_string()));
         let (before, sex) = Default::default();
-        Form { folder, id, before, fields: Vec::new(), sex, deceased: false, body }
+        Form { folder, id, before, note: note.to_string(), fields: Vec::new(), sex, deceased: false, body }
     }
 
     fn with(mut self, fields: &[(Field, &Option<String>)], window: &mut Window, cx: &mut Cx) -> Self {
@@ -147,7 +149,13 @@ impl App {
             }
         };
         let body = (now.body != form.before.body).then_some(now.body.as_str());
-        project::save(&project::file(&self.dir(), form.folder, &id)?, &changes(&form.before, &now), body)?;
+        let path = project::file(&self.dir(), form.folder, &id)?;
+        if body.is_some() && project::note(&path)? != form.note {
+            return Err("Another program has changed these notes since you began. Copy your text, cancel, and \
+                        edit them again."
+                .into());
+        }
+        project::save(&path, &changes(&form.before, &now), body)?;
         let (new, folder) = (form.is_new(), form.folder);
         self.form = None;
         self.focus.focus(window, cx);

@@ -99,7 +99,9 @@ To cite it, link to it from a person's text: `**Source:** [[Kaunas 1902]], page 
 person under the source. No two files of a tree, people or sources, should have the same name.
 
 The app reads the folder again whenever its window gets the focus, so changes from git, a sync or
-another editor show up by themselves. Files it cannot read are listed behind the warning sign at the bottom left.
+another editor show up by themselves. Files it cannot read, links to people who have no
+file and people who are their own ancestors are listed behind the warning sign at the bottom left. Everyone else is
+still shown, and the app never writes to a file that it could not read.
 
 The themes Ayu, Catppuccin, Everforest, Flexoki, Gruvbox, Solarized and Tokyo Night are the work of their authors,
 as adapted by [gpui-component](https://github.com/longbridge/gpui-kit).

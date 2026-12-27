@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window
 
 mod app;
+#[cfg(test)]
+mod broken;
 mod dates;
 mod describe;
 mod form;

@@ -20,6 +20,7 @@ cargo fmt && cargo clippy
   unlinks and removes people.
 - `src/settings.rs` keeps the settings, `src/preferences.rs` is the popup where all of them are changed.
 - `src/kin.rs` (who is related and who is shown), `src/layout.rs` (where) and `src/dates.rs` know nothing of the screen.
+- `src/broken.rs` tests damaged files, broken links and changes by other programs. A new way to fail gets a case there.
 - `src/themes.json` has the themes, `src/theme.rs` applies them and mixes the tree's colours from them.
 
 GPUI comes through `gpui-kit`, which re-exports it and adds buttons, text boxes and Markdown. Both are young and change

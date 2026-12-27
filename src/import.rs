@@ -158,7 +158,9 @@ fn portrait(p: &Person, g: &Gedcom) -> Option<String> {
 
 /// Adds a number if the name is taken. Windows and macOS do not tell upper from lower case.
 pub fn unique(name: &str, taken: &mut HashSet<String>) -> String {
-    project::numbered(name).find(|n| taken.insert(project::key(n))).unwrap()
+    let key = project::key(name); // only once, as many people can be unnamed
+    let mut names = project::numbered(name).zip(project::numbered(&key));
+    names.find(|(_, key)| !taken.contains(key) && taken.insert(key.clone())).unwrap().0
 }
 
 /// GEDCOM id -> file name without ".md". People of the same name are told apart by birth year.
@@ -213,17 +215,16 @@ fn front_matter(p: &Person, g: &Gedcom, names: &HashMap<String, String>) -> Stri
     out + "---\n"
 }
 
-/// Copies a picture into media/ and returns its path in the project
 /// Copies a file into media/, named after what it belongs to
 pub fn add_file(dir: &Path, name: &str, source: &Path) -> Result<String, String> {
     let ext = source.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default();
+    let mut from = File::open(source).map_err(|e| format!("Could not read {}: {e}", source.display()))?;
     let media = dir.join("media");
     fs::create_dir_all(&media).map_err(|e| e.to_string())?;
     for name in project::numbered(name).map(|name| name + &ext) {
         // never over an existing file
         match File::create_new(media.join(&name)) {
             Ok(mut file) => {
-                let mut from = File::open(source).map_err(|e| e.to_string())?;
                 std::io::copy(&mut from, &mut file).map_err(|e| e.to_string())?;
                 return Ok(format!("media/{name}"));
             }

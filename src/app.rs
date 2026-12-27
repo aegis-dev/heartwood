@@ -621,6 +621,8 @@ impl App {
             let new = new.on_click(cx.listener(|app, _, window, cx| app.new_project(window, cx)));
             div().child(open.primary()).child(new)
         };
+        let problems = self.project.iter().flat_map(|project| project.problems.clone());
+        let problems = problems.map(|problem| div().text_color(cx.theme().danger).child(problem));
         let page = div().size_full().flex().items_center().justify_center().child(
             div()
                 .w(px(500.0))
@@ -628,7 +630,8 @@ impl App {
                 .gap_3()
                 .child(div().text_size(px(28.0)).font_weight(FontWeight::BOLD).child(title))
                 .child(div().text_color(cx.theme().muted_foreground).child(text))
-                .child(buttons.h_flex().gap_2().pt_2()),
+                .child(buttons.h_flex().gap_2().pt_2())
+                .children(problems.take(5)),
         );
         page.into_any_element()
     }
@@ -722,7 +725,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, Bounds, TestAppContext, WindowBounds, WindowOptions};
@@ -731,14 +734,14 @@ mod tests {
 
     const FAMILY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged");
 
-    struct Test {
+    pub struct Test {
         window: AnyWindowHandle,
-        app: Entity<App>,
-        cx: TestAppContext,
+        pub app: Entity<App>,
+        pub cx: TestAppContext,
     }
 
     impl Test {
-        async fn start(dir: &Path, cx: &mut TestAppContext) -> Self {
+        pub async fn start(dir: &Path, cx: &mut TestAppContext) -> Self {
             let dir = dir.to_path_buf();
             let window = cx.update(|cx| {
                 gpui_kit::init(cx);
@@ -754,14 +757,14 @@ mod tests {
             test
         }
 
-        fn act<R>(&mut self, act: impl FnOnce(&mut Window, &mut Cx) -> R) -> R {
+        pub fn act<R>(&mut self, act: impl FnOnce(&mut Window, &mut Cx) -> R) -> R {
             let result = self.window.update(&mut self.cx, |_, window, cx| act(window, cx)).unwrap();
             self.settle();
             result
         }
 
         /// Until nothing moves any more
-        fn settle(&mut self) {
+        pub fn settle(&mut self) {
             for _ in 0..3 {
                 self.cx.run_until_parked();
                 self.cx.executor().advance_clock(Duration::from_secs(1));
@@ -769,11 +772,11 @@ mod tests {
             }
         }
 
-        fn inspected(&mut self) -> Option<Person> {
+        pub fn inspected(&mut self) -> Option<Person> {
             self.app.read_with(&self.cx, |app, _| app.inspected().cloned())
         }
 
-        fn card(&mut self, id: &str) -> (&'static str, usize) {
+        pub fn card(&mut self, id: &str) -> (&'static str, usize) {
             let place = |app: &App, _: &Cx| app.people().iter().position(|p| p.id == id).unwrap();
             ("card", self.app.read_with(&self.cx, place))
         }

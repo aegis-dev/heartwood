@@ -3,12 +3,14 @@
 //! ".md", and that is what [[links]] refer to.
 
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
+use yaml_rust2::parser::{Event, EventReceiver, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
 pub const PEOPLE: &str = "people";
@@ -88,7 +90,12 @@ pub fn open(dir: &Path) -> Result<Project, String> {
     }
     let mut problems = Vec::new();
     // each file's id, properties and text
-    let mut load_all = |folder: &str| -> Vec<(String, Yaml, String)> {
+    let mut load_all = |folder: &str, texts: &[&str]| -> Vec<(String, Yaml, String)> {
+        if let Err(e) = fs::read_dir(dir.join(folder))
+            && e.kind() != ErrorKind::NotFound
+        {
+            problems.push(format!("The folder \"{folder}\" can't be read: {e}"));
+        }
         let load_one = |path: PathBuf| {
             let id = path.file_stem().unwrap().to_string_lossy().into_owned();
             let file = fs::read_to_string(&path).map_err(|e| e.to_string());
@@ -97,31 +104,49 @@ pub fn open(dir: &Path) -> Result<Project, String> {
                 problems.push(format!("{id}.md: {e}"));
                 (Yaml::Hash(Default::default()), String::new())
             });
+            for key in texts.iter().filter(|key| matches!(yaml[**key], Yaml::Array(_) | Yaml::Hash(_))) {
+                problems.push(format!("{id}.md: \"{key}\" is not a plain text, put it in quotes"));
+            }
             (id, yaml, text)
         };
         markdown_files(&dir.join(folder)).into_iter().map(load_one).collect()
     };
-    let (person_files, source_files) = (load_all(PEOPLE), load_all(SOURCES));
+    let (person_files, source_files) = (load_all(PEOPLE, &PERSON_TEXTS), load_all(SOURCES, &SOURCE_TEXTS));
     let mut people: Vec<Person> = person_files.iter().map(|(id, yaml, _)| person(id, yaml)).collect();
     let mut sources: Vec<Source> = source_files.iter().map(|(id, yaml, _)| source(id, yaml)).collect();
 
+    let mut names = HashSet::new();
+    for (id, _, _) in person_files.iter().chain(&source_files).filter(|(id, _, _)| !names.insert(key(id))) {
+        problems.push(format!("{id}.md: another file has the same name, so links to it are not clear"));
+    }
+
     let places: HashMap<String, usize> = people.iter().enumerate().map(|(i, p)| (key(&p.id), i)).collect();
     for (i, (person, (_, yaml, _))) in people.iter_mut().zip(&person_files).enumerate() {
-        let mut find = |links: Vec<String>| -> Vec<usize> {
-            let find_one = |link: String| {
-                let place = places.get(&key(&link)).copied().filter(|p| *p != i);
-                if place.is_none() {
-                    problems.push(format!("{}.md: no file for \"{link}\"", person.id));
+        let mut find = |property: &str| -> Vec<usize> {
+            let mut found = Vec::new();
+            if let Yaml::Hash(_) = yaml[property] {
+                problems.push(format!("{}.md: \"{property}\" is not a list of links", person.id));
+            }
+            for link in links(&yaml[property]) {
+                match places.get(&key(&link)) {
+                    None => problems.push(format!("{}.md: no file for \"{link}\"", person.id)),
+                    Some(p) if *p == i => problems.push(format!("{}.md: \"{property}\" links to itself", person.id)),
+                    Some(p) if found.contains(p) => {}
+                    Some(p) => found.push(*p),
                 }
-                place
-            };
-            links.into_iter().filter_map(find_one).collect()
+            }
+            found
         };
-        (person.parents, person.partners) = (find(links(&yaml["parents"])), find(links(&yaml["partners"])));
+        (person.parents, person.partners) = (find("parents"), find("partners"));
         if person.parents.len() > 2 {
             problems.push(format!("{}.md: only the first two parents are shown", person.id));
             person.parents.truncate(2);
         }
+    }
+    let loops = loops(&people);
+    if !loops.is_empty() {
+        let names: Vec<&str> = loops.iter().map(|p| people[*p].id.as_str()).collect();
+        problems.push(format!("Their own ancestors, by a mistake in \"parents\": {}", names.join(", ")));
     }
     let places: HashMap<String, usize> = sources.iter().enumerate().map(|(i, s)| (key(&s.id), i)).collect();
     for (i, (_, _, text)) in person_files.iter().enumerate() {
@@ -135,6 +160,24 @@ pub fn open(dir: &Path) -> Result<Project, String> {
     sources.sort_by_cached_key(|s| key(&s.title));
     let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy().into_owned();
     Ok(Project { name, path: dir.to_path_buf(), people, sources, problems })
+}
+
+/// People whose parents lead back to themselves: who is left after taking away, again and again, everyone
+/// without parents or without children
+fn loops(people: &[Person]) -> Vec<usize> {
+    let mut left: Vec<usize> = (0..people.len()).collect();
+    loop {
+        let (mut is_left, mut is_parent) = (vec![false; people.len()], vec![false; people.len()]);
+        for &p in &left {
+            is_left[p] = true;
+            people[p].parents.iter().for_each(|q| is_parent[*q] = true);
+        }
+        let before = left.len();
+        left.retain(|p| is_parent[*p] && people[*p].parents.iter().any(|q| is_left[*q]));
+        if left.len() == before {
+            return left;
+        }
+    }
 }
 
 /// [[Name]], with or without a folder in front and a text to show behind it
@@ -157,14 +200,38 @@ fn normalise(text: &str) -> String {
     text.trim_start_matches('\u{feff}').replace("\r\n", "\n")
 }
 
+/// Each alias (*name) is replaced by a copy, so a few lines of them could fill the memory
+#[derive(Default)]
+struct Aliases(usize);
+
+impl EventReceiver for Aliases {
+    fn on_event(&mut self, event: Event) {
+        self.0 += usize::from(matches!(event, Event::Alias(_)));
+    }
+}
+
 fn load(front: &str) -> Result<Yaml, String> {
-    let docs = YamlLoader::load_from_str(front).map_err(|e| format!("the properties are not valid YAML ({e})"))?;
+    let invalid = |e| format!("the properties are not valid YAML ({e})");
+    let mut aliases = Aliases::default();
+    Parser::new_from_str(front).load(&mut aliases, true).map_err(invalid)?;
+    if aliases.0 > 20 {
+        return Err("the properties have too many YAML aliases".into());
+    }
+    let docs = YamlLoader::load_from_str(front).map_err(invalid)?;
+    if docs.len() > 1 {
+        return Err("the properties are not valid YAML (\"...\" or \"---\" ends them early)".into());
+    }
     match docs.into_iter().next() {
         None | Some(Yaml::Null) => Ok(Yaml::Hash(Default::default())),
         Some(hash @ Yaml::Hash(_)) => Ok(hash),
         Some(_) => Err("the properties are not valid YAML".into()),
     }
 }
+
+/// Properties that hold one text each
+const PERSON_TEXTS: [&str; 9] =
+    ["name", "married_name", "sex", "born", "birthplace", "died", "deathplace", "deceased", "photo"];
+const SOURCE_TEXTS: [&str; 6] = ["title", "author", "published", "repository", "url", "file"];
 
 fn text_of(value: &Yaml) -> Option<String> {
     let text = match value {
@@ -205,7 +272,15 @@ fn properties(text: &str) -> Result<Yaml, String> {
     if text.lines().any(|l| l.starts_with("<<<<<<< ")) {
         return Err("has an unresolved git conflict".into());
     }
-    load(split(text).0)
+    if text.contains('\0') {
+        return Err("is damaged, it has zero bytes in it".into());
+    }
+    let (front, body) = split(text);
+    let opens = |text: &str| text.trim_start().split(['\n', '\r']).next().is_some_and(|line| line.trim_end() == "---");
+    if body.len() == text.len() && opens(text) {
+        return Err("the properties need a line with only \"---\" before and after them".into());
+    }
+    load(front)
 }
 
 /// Without a name in the file, the file's name. An empty name means that it is unknown.
@@ -261,7 +336,8 @@ pub fn scalar(value: &str) -> String {
     }
 }
 
-/// Where a property is in the front matter. A value can go on over indented lines and list items.
+/// Where a property is in the front matter. A value can go on over indented lines and list items, and over
+/// blank lines and comments between those.
 fn place(front: &str, key: &str) -> Option<Range<usize>> {
     let mut found: Option<Range<usize>> = None;
     let mut at = 0;
@@ -269,6 +345,7 @@ fn place(front: &str, key: &str) -> Option<Range<usize>> {
         let end = at + line.len();
         match &mut found {
             Some(place) if line.starts_with([' ', '\t', '-']) => place.end = end,
+            Some(_) if line.trim().is_empty() || line.starts_with('#') => {}
             Some(_) => break,
             None if line.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with(':')) => {
                 found = Some(at..end)
@@ -303,7 +380,7 @@ fn relink(front: &str, key: &str, id: &str, listed: bool) -> Result<String, Stri
     let links_in = |line: &str| load(&format!("k:\n{line}\n")).map(|yaml| links(&yaml["k"])).unwrap_or_default();
     let known = |line: &&str| {
         let text = line.trim_start();
-        text.starts_with('#') || text.starts_with("- ") && links_in(line).len() == 1
+        text.is_empty() || text.starts_with('#') || text.starts_with("- ") && links_in(line).len() == 1
     };
     let old = &front[place(front, key).unwrap_or(0..0)];
     let (mut head, items) = old.split_once('\n').unwrap_or_default();
@@ -321,7 +398,9 @@ fn relink(front: &str, key: &str, id: &str, listed: bool) -> Result<String, Stri
         lines.retain(|line| !links_in(line).iter().any(same));
     }
     let new = if lines.is_empty() { String::new() } else { format!("{head}\n{}\n", lines.join("\n")) };
-    Ok(replace(front, key, &new))
+    let front = replace(front, key, &new);
+    let done = links(&load(&front)?[key]).iter().any(same) == listed;
+    if done { Ok(front) } else { Err(NOT_UNDERSTOOD.into()) }
 }
 
 /// The file of a person or a source: `folder` is `PEOPLE` or `SOURCES`
@@ -359,6 +438,7 @@ pub fn file_name(name: &str) -> String {
     let allowed = |c: char| !c.is_control() && !r#"\/:*?"<>|#^[]"#.contains(c);
     let name: String = name.chars().map(|c| if allowed(c) { c } else { ' ' }).take(100).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(['.', ' ']).to_string();
+    let name = name[..name.floor_char_boundary(200)].trim_end().to_string(); // Linux counts bytes, up to 255
     match name.to_uppercase().as_str() {
         "" => "Unknown".into(),
         "CON" | "PRN" | "AUX" | "NUL" => name + "_", // reserved on Windows
@@ -370,22 +450,48 @@ fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))
 }
 
-/// What a file is to hold after a change to its front matter and text, None if that is what it holds
+/// What a file is to hold after a change to its text and to some properties, None if that is what it holds
 fn edited(
     path: &Path,
+    keys: &[&str],
     edit: impl FnOnce(&str, &str) -> Result<(String, String), String>,
 ) -> Result<Option<String>, String> {
     let old = read(path)?;
     let text = normalise(&old);
-    properties(&text)?; // never write into a file that is not understood
+    let before = properties(&text)?; // never write into a file that is not understood
     let (old_front, old_body) = split(&text);
     let (front, body) = edit(old_front, old_body)?;
     if (front.as_str(), body.as_str()) == (old_front, old_body) {
         return Ok(None);
     }
     let text = format!("---\n{front}---\n{body}");
-    properties(&text)?;
-    Ok(Some(if old.contains("\r\n") { text.replace('\n', "\r\n") } else { text }))
+    let after = properties(&text)?;
+    // YAML can be written in ways that `place` does not see through: better no change than a wrong one
+    let others = |yaml: Yaml| {
+        let all = yaml.into_hash().unwrap_or_default().into_iter();
+        all.filter(|(key, _)| !key.as_str().is_some_and(|key| keys.contains(&key))).collect::<Vec<_>>()
+    };
+    if others(before) != others(after) {
+        return Err(NOT_UNDERSTOOD.into());
+    }
+    Ok(Some(with_old_lines(&old, &text)))
+}
+
+const NOT_UNDERSTOOD: &str = "The properties are written in a way that can't be changed here. Edit the file itself.";
+
+/// The new text with the lines before and after the change exactly as they were, line ends included
+fn with_old_lines(old: &str, new: &str) -> String {
+    let (mark, old) = old.split_at(old.len() - old.trim_start_matches('\u{feff}').len());
+    let (before, after): (Vec<&str>, Vec<&str>) =
+        (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let same = |(old, new): &(&&str, &&str)| old.replace("\r\n", "\n") == **new;
+    let start = before.iter().zip(&after).take_while(same).count();
+    let end = before[start..].iter().rev().zip(after[start..].iter().rev()).take_while(same).count();
+    let mut changed = after[start..after.len() - end].concat();
+    if old.contains("\r\n") {
+        changed = changed.replace('\n', "\r\n");
+    }
+    [mark, &before[..start].concat(), &changed, &before[before.len() - end..].concat()].concat()
 }
 
 /// Written next to the file and moved, so that a crash or a sync never sees half a file
@@ -393,6 +499,7 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     let temporary = path.with_file_name(format!(".{}.tmp", path.file_stem().unwrap_or_default().to_string_lossy()));
     fs::write(&temporary, text)
         .and_then(|()| fs::rename(&temporary, path))
+        .inspect_err(|_| drop(fs::remove_file(&temporary)))
         .map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
@@ -401,8 +508,13 @@ pub type Changes = Vec<(&'static str, Option<String>)>;
 
 /// Writes the changed properties, and the text if given, into the file as it is on disk now
 pub fn save(path: &Path, changes: &Changes, body: Option<&str>) -> Result<(), String> {
-    let text = edited(path, |front, old_body| {
+    let keys: Vec<&str> = changes.iter().map(|(key, _)| *key).collect();
+    let text = edited(path, &keys, |front, old_body| {
         let front = changes.iter().fold(front.to_string(), |front, (key, value)| set(&front, key, value.as_deref()));
+        let new = load(&front)?;
+        if changes.iter().any(|(key, value)| text_of(&new[*key]) != value.clone().filter(|v| !v.is_empty())) {
+            return Err(NOT_UNDERSTOOD.into());
+        }
         let body = body.map(|b| format!("\n{}\n", normalise(b).trim()));
         Ok((front, body.unwrap_or_else(|| old_body.to_string())))
     })?;
@@ -412,7 +524,7 @@ pub fn save(path: &Path, changes: &Changes, body: Option<&str>) -> Result<(), St
 /// Lists `other` in the `parents` or `partners` of a person, or no longer
 pub fn link(dir: &Path, id: &str, key: &str, other: &str, listed: bool) -> Result<(), String> {
     let path = file(dir, PEOPLE, id)?;
-    let text = edited(&path, |front, body| Ok((relink(front, key, other, listed)?, body.to_string())));
+    let text = edited(&path, &[key], |front, body| Ok((relink(front, key, other, listed)?, body.to_string())));
     text.map_err(|e| format!("{id}.md: {e}"))?.map_or(Ok(()), |text| write(&path, &text))
 }
 
@@ -424,17 +536,19 @@ pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
         let front = relink(front, "parents", id, false)?;
         Ok((relink(&front, "partners", id, false)?, body.to_string()))
     };
-    for path in markdown_files(&dir.join(PEOPLE)).iter().filter(|path| **path != own) {
-        // a file that is not understood is left alone
-        if let Ok(Some(text)) = edited(path, without) {
-            write(path, &text)?;
-        }
-    }
+    // first, so that nobody loses a relative who could not be removed
     let trash = dir.join(TRASH);
     let free = numbered(id).map(|name| trash.join(name + ".md")).find(|path| !path.exists()).unwrap();
     fs::create_dir_all(&trash)
         .and_then(|()| fs::rename(&own, free))
-        .map_err(|e| format!("Could not move {}: {e}", own.display()))
+        .map_err(|e| format!("Could not move {}: {e}", own.display()))?;
+    for path in markdown_files(&dir.join(PEOPLE)) {
+        // a file that is not understood is left alone
+        if let Ok(Some(text)) = edited(&path, &["parents", "partners"], without) {
+            write(&path, &text)?;
+        }
+    }
+    Ok(())
 }
 
 /// The text of a file, without its properties

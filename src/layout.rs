@@ -32,9 +32,19 @@ pub struct Layout {
     pub size: Size<f32>,
 }
 
-/// Places everyone in `shown`; `kin` holds the families among them
+const STACK: usize = 256 * 1024 * 1024; // only what is used is taken
+
+/// Places everyone in `shown`; `kin` holds the families among them. `Order` calls itself from relative to
+/// relative, which in a tree of thousands needs more stack than the 1 MB that Windows gives the main thread.
 pub fn layout(kin: &Kin, shown: impl IntoIterator<Item = usize>, home: usize) -> Layout {
-    let mut roots: Vec<usize> = shown.into_iter().collect();
+    let shown = shown.into_iter().collect();
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || arrange(kin, shown, home));
+        thread.expect("a thread can be started").join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn arrange(kin: &Kin, mut roots: Vec<usize>, home: usize) -> Layout {
     roots.retain(|p| *p != home);
     roots.insert(0, home);
     let generation = generations(kin, &roots);
