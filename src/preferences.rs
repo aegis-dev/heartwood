@@ -2,17 +2,18 @@
 
 use crate::settings::{self, Mode, Settings};
 use crate::theme::{self, THEMES};
+use crate::web;
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonGroup};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, IndexPath, Selectable, StyledExt, ThemeConfig, ThemeMode, WindowExt,
-};
+use gpui_kit::component::{ActiveTheme, Icon, IndexPath, Selectable, StyledExt, ThemeConfig, ThemeMode, WindowExt};
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, assets, div, prelude::FluentBuilder, px,
 };
+use std::path::PathBuf;
 
 const MODES: [(Mode, &str); 3] = [(Mode::System, "System"), (Mode::Light, "Light"), (Mode::Dark, "Dark")];
 
@@ -20,14 +21,20 @@ const MODES: [(Mode, &str); 3] = [(Mode::System, "System"), (Mode::Light, "Light
 enum Category {
     Appearance,
     Text,
+    Storage,
 }
 
-const CATEGORIES: [(Category, IconName, &str); 2] =
-    [(Category::Appearance, IconName::Palette, "Appearance"), (Category::Text, IconName::CaseSensitive, "Text")];
+const CATEGORIES: [(Category, assets::IconName, &str); 3] = [
+    (Category::Appearance, assets::IconName::Palette, "Appearance"),
+    (Category::Text, assets::IconName::CaseSensitive, "Text"),
+    (Category::Storage, assets::IconName::HardDrive, "Storage"),
+];
 
 pub struct Preferences {
     category: Category,
     font: Entity<SelectState<SearchableVec<SharedString>>>,
+    /// What Claude fetched for each tree: its name, folder and size
+    stored: Vec<(String, PathBuf, u64)>,
     _subscription: Subscription,
 }
 
@@ -62,7 +69,7 @@ impl Preferences {
                 change(cx, |settings| settings.font = font.to_string());
             }
         });
-        Preferences { category: Category::Appearance, font, _subscription: subscription }
+        Preferences { category: Category::Appearance, font, stored: web::storage(), _subscription: subscription }
     }
 
     /// A picture of the theme and its name
@@ -206,6 +213,51 @@ impl Preferences {
     }
 }
 
+impl Preferences {
+    fn storage(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let about = "Pages, pictures and documents that Claude looked at are kept on this computer, so that no website is \
+                     asked twice. Clearing them frees the space. Your trees, the scans in them, chats and proposals stay.";
+        let about = div().text_color(cx.theme().muted_foreground).child(about);
+        let clear = |view: &mut Self, dirs: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>| {
+            for error in dirs.iter().filter_map(|dir| web::clear(dir).err()) {
+                window.push_notification(Notification::error(error), cx);
+            }
+            view.stored = web::storage();
+            cx.notify();
+        };
+        let rows = self.stored.iter().map(|(name, dir, size)| {
+            let button = Button::new(SharedString::from(format!("clear {}", dir.display()))).label("Clear");
+            let dir = dir.clone();
+            let button =
+                button.on_click(cx.listener(move |view, _, window, cx| clear(view, vec![dir.clone()], window, cx)));
+            div()
+                .h_flex()
+                .justify_between()
+                .child(name.clone())
+                .child(div().h_flex().gap_3().child(web::size_text(*size)).child(button))
+        });
+        let rows: Vec<_> = rows.collect();
+        let all = (rows.len() > 1).then(|| {
+            let total = self.stored.iter().map(|(_, _, size)| size).sum();
+            let button =
+                Button::new("clear-all").label("Clear all").on_click(cx.listener(move |view, _, window, cx| {
+                    let dirs = view.stored.iter().map(|(_, dir, _)| dir.clone()).collect();
+                    clear(view, dirs, window, cx);
+                }));
+            div()
+                .h_flex()
+                .justify_between()
+                .pt_3()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child("Together")
+                .child(div().h_flex().gap_3().child(web::size_text(total)).child(button))
+        });
+        let none = rows.is_empty().then_some("Nothing is stored now.");
+        div().v_flex().gap_3().child(about).children(none).children(rows).children(all)
+    }
+}
+
 /// What can be set on the left, and the control for it on the right
 fn row(label: &'static str, hint: &'static str, control: impl IntoElement, cx: &gpui_kit::App) -> gpui_kit::Div {
     let hint = div().text_size(px(13.5)).text_color(cx.theme().muted_foreground).child(hint);
@@ -216,6 +268,7 @@ impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (content, name) = match self.category {
             Category::Appearance => (self.appearance(cx).into_any_element(), "Appearance"),
+            Category::Storage => (self.storage(cx).into_any_element(), "Storage"),
             Category::Text => (self.text(cx).into_any_element(), "Text"),
         };
         let heading = div().text_size(px(17.0)).font_weight(FontWeight::BOLD).child(name);

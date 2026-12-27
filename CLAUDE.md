@@ -21,6 +21,7 @@ cargo fmt && cargo clippy
 - `src/agent.rs` is the view for Claude. `src/claude.rs` runs the user's own Claude Code, which starts this program again
   with `--mcp` and gets the tools of `src/mcp.rs`. `src/research.rs` is all that Claude may read of a tree, and
   `src/proposals.rs` keeps, applies and undoes what it proposes. `src/skills/` tells Claude how to work.
+- `src/web.rs` fetches pages for Claude and keeps them: only from the sites under resources/, by their robots.txt.
 - `src/settings.rs` keeps the settings and says where local data goes, `src/preferences.rs` is the popup where all of them are changed, by category.
 - `src/kin.rs` (who is related and who is shown), `src/layout.rs` (where) and `src/dates.rs` know nothing of the screen.
 - `src/broken.rs` tests damaged files, broken links and changes by other programs. A new way to fail gets a case there.
@@ -33,11 +34,11 @@ between versions: read their source in `~/.cargo/registry/src` rather than guess
 
 - Keep it small and simple. Prefer deleting code to adding options, and think twice before adding a dependency.
 - The files on disk are the only state of a tree. No database, cache or index; the folder is read again on focus.
-  Chats and proposals are not part of the tree and stay in the computer's local data.
+  Chats, proposals and the pages that Claude fetched are not part of the tree and stay in the computer's local data.
 - The files belong to the user. When saving, change only the properties that were edited and keep everything else
   byte for byte, unknown properties and line ends included. Never write to a file that could not be parsed.
 - The format has to stay readable in Obsidian and give small diffs in git.
-- The id of a person or a source is the file name without `.md`, unique over both, and `[[id]]` refers to it.
+- The id of a person, a source or a resource is the file name without `.md`, unique over all, and `[[id]]` refers to it.
   Compare names with `project::key`: case and accents differ between systems.
 - Files may come from other people: pictures load only from inside the project, never from the internet.
 - Claude never writes to the tree by itself, except new notes in `research/`: a change is a proposal that the user

@@ -1,9 +1,9 @@
-//! Editing the file of a person or a source.
+//! Editing the file of a person, a source or a resource.
 
 use crate::app::{App, Outcome};
 use crate::dates::today;
 use crate::gedcom::clean;
-use crate::project::{self, Changes, EVIDENCE, PEOPLE, Person, SOURCES, Source};
+use crate::project::{self, Changes, EVIDENCE, PEOPLE, Person, RESOURCES, Resource, SOURCES, Source};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Input, InputState, Textarea, TextareaState};
@@ -17,6 +17,16 @@ use std::path::Path;
 
 const SEXES: [(&str, &str); 4] = [("M", "Male"), ("F", "Female"), ("X", "Other"), ("U", "Unknown")];
 
+/// What a resource can have
+pub const COVERS: [(&str, &str); 6] = [
+    ("births", "Births"),
+    ("marriages", "Marriages"),
+    ("deaths", "Deaths"),
+    ("graves", "Graves"),
+    ("lists", "Lists"),
+    ("other", "Other"),
+];
+
 /// What a property is called in the file and on the screen
 type Field = (&'static str, &'static str);
 
@@ -26,11 +36,13 @@ struct Values {
     sex: String,
     deceased: bool,
     verified: bool,
+    covers: String,
+    login: bool,
     body: String,
 }
 
 pub struct Form {
-    /// `PEOPLE` or `SOURCES`
+    /// `PEOPLE`, `SOURCES` or `RESOURCES`
     folder: &'static str,
     /// None for a file that is still to be made
     id: Option<String>,
@@ -41,24 +53,18 @@ pub struct Form {
     sex: String,
     deceased: bool,
     verified: bool,
+    covers: String,
+    login: bool,
     pub body: Entity<TextareaState>,
 }
 
 impl Form {
     fn new(folder: &'static str, id: Option<String>, note: &str, window: &mut Window, cx: &mut Cx) -> Self {
         let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 24).default_value(note.to_string()));
-        let (before, sex) = Default::default();
-        Form {
-            folder,
-            id,
-            before,
-            note: note.to_string(),
-            fields: Vec::new(),
-            sex,
-            deceased: false,
-            verified: false,
-            body,
-        }
+        let (before, sex, covers) = Default::default();
+        let (deceased, verified, login) = Default::default();
+        let (id, note, fields) = (id, note.to_string(), Vec::new());
+        Form { folder, id, before, note, fields, sex, deceased, verified, covers, login, body }
     }
 
     fn with(mut self, fields: &[(Field, &Option<String>)], window: &mut Window, cx: &mut Cx) -> Self {
@@ -110,6 +116,17 @@ impl Form {
         form
     }
 
+    /// An empty id makes a new resource
+    pub fn resource(r: &Resource, note: &str, window: &mut Window, cx: &mut Cx) -> Self {
+        let id = Some(r.id.clone()).filter(|id| !id.is_empty());
+        let fields = [(("title", "Title"), &Some(r.title.clone())), (("url", "Web address"), &r.url)];
+        let mut form = Form::new(RESOURCES, id, note, window, cx);
+        (form.covers, form.login) = (r.covers.clone().unwrap_or_default(), r.login);
+        let form = form.with(&fields, window, cx);
+        form.fields[0].1.update(cx, |title, cx| title.focus(window, cx));
+        form
+    }
+
     fn now(&self, cx: &Cx) -> Values {
         let value = |((key, _), field): &(Field, Entity<InputState>)| (*key, field.read(cx).value().to_string());
         Values {
@@ -117,6 +134,8 @@ impl Form {
             sex: self.sex.clone(),
             deceased: self.deceased,
             verified: self.verified,
+            covers: self.covers.clone(),
+            login: self.login,
             body: self.body.read(cx).value().to_string(),
         }
     }
@@ -144,6 +163,10 @@ impl Form {
             }
         }
         Ok(conflicts)
+    }
+
+    pub fn is_resource(&self) -> bool {
+        self.folder == RESOURCES
     }
 
     pub fn is_new(&self) -> bool {
@@ -175,6 +198,12 @@ fn changes(before: &Values, now: &Values) -> Changes {
     if now.verified != before.verified {
         changes.push(("verified", now.verified.then(today)));
     }
+    if now.covers != before.covers {
+        changes.push(("covers", Some(now.covers.clone()).filter(|covers| !covers.is_empty())));
+    }
+    if now.login != before.login {
+        changes.push(("login", now.login.then(|| "true".into())));
+    }
     changes
 }
 
@@ -196,7 +225,7 @@ impl App {
                 let title = now.fields[0].1.trim();
                 match form.folder {
                     PEOPLE if title.is_empty() => return Err("Give the person a name first.".into()),
-                    _ if title.is_empty() => return Err("Give the source a title first.".into()),
+                    _ if title.is_empty() => return Err("Give it a title first.".into()),
                     _ => project::create(&dir, form.folder, title)?,
                 }
             }
@@ -219,7 +248,7 @@ impl App {
         let (new, folder) = (form.is_new(), form.folder);
         self.form = None;
         self.focus.focus(window, cx);
-        if new && folder == SOURCES {
+        if new && folder != PEOPLE {
             self.source = Some(id.clone());
         }
         self.reload()?;
@@ -270,6 +299,28 @@ impl App {
                 cx.notify();
             }
         }));
+        let covers = ButtonGroup::new("covers").multiple(true).children(COVERS.map(|(name, label)| {
+            Button::new(name).label(label).selected(form.covers.split(", ").any(|covered| covered == name))
+        }));
+        let covers = covers.on_click(cx.listener(|app, chosen: &Vec<usize>, _, cx| {
+            if let Some(form) = &mut app.form {
+                // what was written by hand stays
+                let own = form.covers.split(", ").filter(|name| !COVERS.iter().any(|(known, _)| known == name));
+                let own = own.filter(|name| !name.is_empty());
+                let chosen = (0..COVERS.len()).filter(|i| chosen.contains(i));
+                form.covers = chosen.map(|i| COVERS[i].0).chain(own).map(String::from).collect::<Vec<_>>().join(", ");
+                cx.notify();
+            }
+        }));
+        let login = Checkbox::new("login").label("Only I can open it: it needs an account, or forbids programs");
+        let login = login.checked(form.login).on_click(cx.listener(|app, checked, _, cx| {
+            if let Some(form) = &mut app.form {
+                form.login = *checked;
+                cx.notify();
+            }
+        }));
+        let notes =
+            if form.folder == RESOURCES { "What it has and how to search it (Markdown)" } else { "Notes (Markdown)" };
         let save = Button::new("save").primary().label("Save");
         let save = save.on_click(cx.listener(|app, _, window, cx| app.save_and_tell(window, cx)));
         let cancel = Button::new("cancel").label("Cancel").on_click(cx.listener(|app, _, window, cx| {
@@ -291,7 +342,8 @@ impl App {
             .when(form.folder == PEOPLE, |page| {
                 page.child(row("Sex", sexes.into_any_element())).child(deceased).child(verified)
             })
-            .child(row("Notes (Markdown)", Textarea::new(&form.body).aria_label("Notes").into_any_element()))
+            .when(form.folder == RESOURCES, |page| page.child(row("Covers", covers.into_any_element())).child(login))
+            .child(row(notes, Textarea::new(&form.body).aria_label("Notes").into_any_element()))
             .child(div().h_flex().gap_2().pt_2().child(save).child(cancel).child(div().flex_1()).children(remove))
     }
 }

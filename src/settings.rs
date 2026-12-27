@@ -48,10 +48,16 @@ pub fn local_dir(tree: &Path) -> Result<PathBuf, String> {
     if cfg!(test) {
         return Ok(tree.join(".local"));
     }
-    let dir = var("LOCALAPPDATA").or_else(|| var("XDG_DATA_HOME")).or_else(|| Some(var("HOME")?.join(".local/share")));
     let name = tree.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let name = format!("{name}-{:016x}", crate::research::hash(&tree.to_string_lossy()));
-    Ok(dir.ok_or("There is no folder for the app's data")?.join("heartwood").join("trees").join(name))
+    Ok(local_data().ok_or("There is no folder for the app's data")?.join(name))
+}
+
+/// A folder for each tree
+pub fn local_data() -> Option<PathBuf> {
+    let dir =
+        var("LOCALAPPDATA").or_else(|| var("XDG_DATA_HOME")).or_else(|| Some(var("HOME")?.join(".local/share")))?;
+    (!cfg!(test)).then(|| dir.join("heartwood").join("trees"))
 }
 
 fn file() -> Option<PathBuf> {

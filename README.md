@@ -42,17 +42,25 @@ Click someone to open them in the panel on the right.
 
 ## Work with Claude
 
-The third view on the left lets Claude check the tree. You need [Claude Code](https://code.claude.com/docs/en/setup)
+The third view on the left lets Claude check the tree and search for records. You need [Claude Code](https://code.claude.com/docs/en/setup)
 on the computer, signed in with your own Claude account. Heartwood starts it and never sees the account.
 
-- "Check the tree" looks for impossible dates, people who are in the tree twice and facts without a source. You can
-  also just ask something.
+- "Check the tree" looks for impossible dates, people who are in the tree twice and facts without a source.
+- "Verify" and "Find relatives" search for the records of one person. Click the person in the tree, then the robot above
+  the name. Claude knows how registers of Lithuania and its neighbours were kept, in Latin, Polish and Russian.
+- "Read a document" reads a photo, a scan or a scanned PDF of a record. You can also just ask something.
 - Claude changes nothing. It proposes changes, each with its reason and its evidence, and you accept or reject them
   one by one. An accepted one can be undone as long as nobody has edited the files since.
 - What Claude reads is sent to Anthropic. People who may be alive (no death, and born less than 110 years ago or at an
   unknown time) are hidden: Claude sees neither their names nor their files. Nicknames of theirs in the notes of
   others are not recognised. "Include living people" shows them to Claude in that chat.
-- Claude Code gets no other tools here: no shell, no files, no internet.
+- Claude opens only the websites that you list as resources, in the second view: indexes of births and marriages, death
+  records, photos of graves. It asks for some if there are none, and can propose more. It keeps to the site's
+  `robots.txt` and waits between pages. Sites that need an account or forbid programs, such as FamilySearch, are for you
+  to open: download the page and let Claude read it.
+- Claude Code gets no other tools here: no shell, no files.
+- What Claude looked at is kept on the computer, so that nothing is fetched twice. Preferences, "Storage", shows how much
+  it is and clears it. A scan that proves an accepted fact is copied into the tree.
 - The chat and the proposals stay on the computer, in `heartwood/trees` in the local application data
   (`%LOCALAPPDATA%` on Windows). Claude's research notes go to `research/` in the tree.
 
@@ -66,6 +74,7 @@ changes, the badge goes away.
 my-family/
   people/Jonas Petraitis.md    one file per person
   sources/Kaunas 1902.md       one file per source: a register, a book, a letter, a website
+  resources/Genmetrika.md      one file per place to search
   media/Jonas Petraitis.jpg    pictures and documents
   About.md                     everything else that belongs to no one person
   research/                    what Claude looked for
@@ -116,8 +125,20 @@ file: media/Kaunas 1902.pdf
 Page 12, entry 48. The ink is faded.
 ```
 
-To cite it, link to it from a person's text: `**Source:** [[Kaunas 1902]], page 12`. The app then shows that
-person under the source. No two files of a tree, people or sources, should have the same name.
+A place to search. With `login: true`, Claude leaves it to you:
+
+```markdown
+---
+title: Genmetrika
+url: https://genmetrika.eu
+covers: births, marriages, deaths
+---
+
+Registers by parish and year. Choose the parish first.
+```
+
+To cite a source, link to it from a person's text: `**Source:** [[Kaunas 1902]], page 12`. The app then shows that
+person under the source. No two files of a tree, people, sources or resources, should have the same name.
 
 The app reads the folder again whenever its window gets the focus, so changes from git, a sync or
 another editor show up by themselves. Files it cannot read, links to people who have no

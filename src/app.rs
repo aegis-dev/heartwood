@@ -6,7 +6,7 @@ use crate::agent::Agent;
 use crate::claude::Status;
 use crate::form::Form;
 use crate::person::{PANEL_WIDTH, person_row};
-use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project, SOURCES};
+use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project};
 use crate::relatives::Picker;
 use crate::settings::{self, Settings};
 use crate::tree::{Go, Tree, display_name, years};
@@ -42,7 +42,7 @@ pub struct App {
     pub panel: Side,
     /// The text of the person in the panel
     pub note: String,
-    /// The id of the source being read, and its text
+    /// The id of the source or resource being read, and its text
     pub source: Option<String>,
     pub source_note: String,
     pub form: Option<Form>,
@@ -228,14 +228,22 @@ impl App {
             if self.tree.inspecting.is_none() && matches!(self.panel, Side::Picker(_)) {
                 self.panel = Side::Person;
             }
-            self.source.take_if(|id| !new.sources.iter().any(|s| s.id == *id));
             self.project = Some(new);
         }
         if let Some(p) = self.inspected() {
             self.note = self.note_of(PEOPLE, &p.id)?;
         }
-        if let Some(id) = &self.source {
-            self.source_note = self.note_of(SOURCES, id)?;
+        match self.source.take() {
+            Some(id) => self.read_source(&id),
+            None => Ok(()),
+        }
+    }
+
+    /// Opens a source or a resource, if it is there
+    fn read_source(&mut self, id: &str) -> Outcome {
+        if let Some(folder) = self.folder_of(id) {
+            self.source_note = self.note_of(folder, id)?;
+            self.source = Some(id.to_string());
         }
         Ok(())
     }
@@ -264,10 +272,8 @@ impl App {
 
     pub fn click_source(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.unsaved(window, cx) {
-            let outcome = self.note_of(SOURCES, id).map(|note| {
-                (self.source, self.source_note) = (Some(id.to_string()), note);
-                (self.view, self.form) = (View::Sources, None);
-            });
+            let outcome = self.read_source(id);
+            (self.view, self.form) = (View::Sources, None);
             self.focus.focus(window, cx);
             self.report(outcome, window, cx);
         }
@@ -284,7 +290,7 @@ impl App {
         }
     }
 
-    fn show(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         if !self.unsaved(window, cx) {
             (self.view, self.form) = (view, None);
             self.focus.focus(window, cx);
@@ -340,11 +346,15 @@ impl App {
         let name = import::percent_decode(link);
         let wanted = project::key(project::link_target(&name));
         let person = self.people().iter().position(|p| project::key(&p.id) == wanted);
-        let mut sources = self.project.iter().flat_map(|p| &p.sources);
-        let source = sources.find(|s| project::key(&s.id) == wanted).map(|s| s.id.clone());
+        let ids =
+            self.project.iter().flat_map(|p| p.sources.iter().map(|s| &s.id).chain(p.resources.iter().map(|r| &r.id)));
+        let source = ids.into_iter().find(|id| project::key(id) == wanted).cloned();
+        let file = project::attachment(&self.dir(), &name).filter(|file| file.is_file());
         match (person, source) {
             (Some(i), _) => self.click_person(i, window, cx),
             (_, Some(id)) => self.click_source(&id, window, cx),
+            // shown in its folder and never started: files can come from other people
+            _ if file.is_some() => cx.reveal_path(&file.unwrap()),
             _ => self.report(Err(format!("There is no file for \"{name}\".")), window, cx),
         }
     }

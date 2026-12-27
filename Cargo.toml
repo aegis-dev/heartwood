@@ -6,12 +6,16 @@ rust-version = "1.100"
 description = "A desktop viewer for family trees kept as Markdown files"
 
 [dependencies]
+base64 = "0.23"
 encoding_rs = "0.8"
 gpui-kit = { version = "1.1", default-features = false, features = ["assets", "component", "gpui-pre", "x11"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+url = "2"
 yaml-rust2 = { version = "0.13", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 

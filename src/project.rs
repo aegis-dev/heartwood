@@ -1,4 +1,5 @@
-//! A project is a folder with one Markdown file per person in people/ and per source in sources/.
+//! A project is a folder with one Markdown file per person in people/, per source in sources/ and per place to
+//! search in resources/.
 //! The front matter holds what the app needs, the text below is free. An id is a file name without
 //! ".md", and that is what [[links]] refer to.
 
@@ -15,6 +16,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 pub const PEOPLE: &str = "people";
 pub const SOURCES: &str = "sources";
+pub const RESOURCES: &str = "resources";
 pub const ABOUT: &str = "About.md";
 const TRASH: &str = ".trash";
 pub const IMAGE_TYPES: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
@@ -26,6 +28,7 @@ pub struct Project {
     pub path: PathBuf,
     pub people: Vec<Person>,
     pub sources: Vec<Source>,
+    pub resources: Vec<Resource>,
     /// Files that need attention, for people to read
     pub problems: Vec<String>,
 }
@@ -64,6 +67,18 @@ pub struct Source {
     pub file: Option<String>,
     /// Places in `Project::people` of those whose files link to it
     pub cited_by: Vec<usize>,
+}
+
+/// Where to search for what is not known yet: an index of marriages, a website with registers, photos of graves
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Resource {
+    pub id: String,
+    pub title: String,
+    pub url: Option<String>,
+    /// "births, marriages"
+    pub covers: Option<String>,
+    /// Only the user can go there
+    pub login: bool,
 }
 
 /// For comparing file names: Windows and macOS ignore case, and macOS may store accents separately
@@ -114,11 +129,15 @@ pub fn open(dir: &Path) -> Result<Project, String> {
         markdown_files(&dir.join(folder)).into_iter().map(load_one).collect()
     };
     let (person_files, source_files) = (load_all(PEOPLE, &PERSON_TEXTS), load_all(SOURCES, &SOURCE_TEXTS));
+    let resource_files = load_all(RESOURCES, &RESOURCE_TEXTS);
+    let mut resources: Vec<Resource> = resource_files.iter().map(|(id, yaml, _)| resource(id, yaml)).collect();
     let mut people: Vec<Person> = person_files.iter().map(|(id, yaml, _)| person(id, yaml)).collect();
     let mut sources: Vec<Source> = source_files.iter().map(|(id, yaml, _)| source(id, yaml)).collect();
 
     let mut names = HashSet::new();
-    for (id, _, _) in person_files.iter().chain(&source_files).filter(|(id, _, _)| !names.insert(key(id))) {
+    for (id, _, _) in
+        person_files.iter().chain(&source_files).chain(&resource_files).filter(|(id, _, _)| !names.insert(key(id)))
+    {
         problems.push(format!("{id}.md: another file has the same name, so links to it are not clear"));
     }
 
@@ -166,8 +185,9 @@ pub fn open(dir: &Path) -> Result<Project, String> {
         }
     }
     sources.sort_by_cached_key(|s| key(&s.title));
+    resources.sort_by_cached_key(|r| key(&r.title));
     let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy().into_owned();
-    Ok(Project { name, path: dir.to_path_buf(), people, sources, problems })
+    Ok(Project { name, path: dir.to_path_buf(), people, sources, resources, problems })
 }
 
 /// People whose parents lead back to themselves: who is left after taking away, again and again, everyone
@@ -304,6 +324,7 @@ fn load(front: &str) -> Result<Yaml, String> {
 const PERSON_TEXTS: [&str; 10] =
     ["name", "married_name", "sex", "born", "birthplace", "died", "deathplace", "deceased", "verified", "photo"];
 const SOURCE_TEXTS: [&str; 6] = ["title", "author", "published", "repository", "url", "file"];
+const RESOURCE_TEXTS: [&str; 4] = ["title", "url", "covers", "login"];
 
 fn text_of(value: &Yaml) -> Option<String> {
     let text = match value {
@@ -409,6 +430,17 @@ fn source(id: &str, yaml: &Yaml) -> Source {
     }
 }
 
+fn resource(id: &str, yaml: &Yaml) -> Resource {
+    let field = |key: &str| shown(id, yaml, key);
+    Resource {
+        id: id.to_string(),
+        title: field("title").unwrap_or_default(),
+        url: field("url"),
+        covers: field("covers"),
+        login: field("login").as_deref() == Some("true"),
+    }
+}
+
 /// A value for the front matter, in quotes only where YAML would misread it
 pub fn scalar(value: &str) -> String {
     let plain = load(&format!("k: {value}\n")).ok().and_then(|y| text_of(&y["k"]));
@@ -489,7 +521,7 @@ fn relink(front: &str, key: &str, id: &str, listed: bool) -> Result<String, Stri
     if done { Ok(front) } else { Err(NOT_UNDERSTOOD.into()) }
 }
 
-/// The file of a person or a source: `folder` is `PEOPLE` or `SOURCES`
+/// The file of a person, a source or a resource: `folder` is `PEOPLE`, `SOURCES` or `RESOURCES`
 pub fn file(dir: &Path, folder: &str, id: &str) -> Result<PathBuf, String> {
     if id.is_empty() || id.contains(['/', '\\']) {
         return Err("Invalid file name".into());
@@ -500,7 +532,7 @@ pub fn file(dir: &Path, folder: &str, id: &str) -> Result<PathBuf, String> {
 /// Adds an empty file and returns its id. No two files of a project share a name, so that links are clear.
 pub fn create(dir: &Path, folder: &str, name: &str) -> Result<String, String> {
     let name = file_name(name);
-    let taken: Vec<String> = [PEOPLE, SOURCES]
+    let taken: Vec<String> = [PEOPLE, SOURCES, RESOURCES]
         .iter()
         .flat_map(|folder| markdown_files(&dir.join(folder)))
         .map(|path| key(&path.file_stem().unwrap().to_string_lossy()))

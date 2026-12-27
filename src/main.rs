@@ -24,6 +24,7 @@ mod settings;
 mod sources;
 mod theme;
 mod tree;
+mod web;
 
 use gpui_kit::assets::{self, icon_assets};
 use gpui_kit::component::TitleBar;

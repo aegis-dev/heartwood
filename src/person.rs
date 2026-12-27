@@ -1,6 +1,6 @@
 //! The panel beside the tree: one person's file, or a text about the whole tree.
 
-use crate::app::{App, Ask, Side};
+use crate::app::{App, Ask, Side, View};
 use crate::form::Form;
 use crate::project::{self, PEOPLE};
 use crate::relatives::Relation;
@@ -30,20 +30,24 @@ impl App {
             .pt_3()
             .when_some(person, |bar, p| {
                 let file = format!("{}.md", p.id);
-                bar.child(Button::new("edit").ghost().label("Edit").on_click(cx.listener(|app, _, window, cx| {
-                    let Some(p) = app.inspected().cloned() else { return };
-                    app.form = Some(Form::person(&p, &app.note, window, cx));
-                    cx.notify();
-                })))
-                .child(Button::new("file").ghost().label("Show file").tooltip(file).on_click(
-                    cx.listener(|app, _, window, cx| {
-                        let Some(p) = app.inspected() else { return };
-                        match project::file(&app.dir(), PEOPLE, &p.id) {
-                            Ok(file) => cx.reveal_path(&file),
-                            Err(e) => app.report(Err(e), window, cx),
-                        }
-                    }),
-                ))
+                let ask = Button::new("ask-claude").ghost().icon(Icon::new(assets::IconName::Bot));
+                let ask = ask.tooltip("Verify or find relatives with Claude");
+                let ask = ask.on_click(cx.listener(|app, _, window, cx| app.show(View::Agent, window, cx)));
+                bar.child(ask)
+                    .child(Button::new("edit").ghost().label("Edit").on_click(cx.listener(|app, _, window, cx| {
+                        let Some(p) = app.inspected().cloned() else { return };
+                        app.form = Some(Form::person(&p, &app.note, window, cx));
+                        cx.notify();
+                    })))
+                    .child(Button::new("file").ghost().label("Show file").tooltip(file).on_click(cx.listener(
+                        |app, _, window, cx| {
+                            let Some(p) = app.inspected() else { return };
+                            match project::file(&app.dir(), PEOPLE, &p.id) {
+                                Ok(file) => cx.reveal_path(&file),
+                                Err(e) => app.report(Err(e), window, cx),
+                            }
+                        },
+                    )))
             })
             .child(Button::new("close-panel").ghost().icon(IconName::Close).tooltip("Close").on_click(cx.listener(
                 |app, _, window, cx| {

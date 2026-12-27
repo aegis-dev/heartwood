@@ -1,12 +1,14 @@
 //! Claude in the window: tasks and a chat on the left, what Claude proposes on the right.
 
-use crate::app::{App, Outcome};
+use crate::app::{App, Ask, Outcome, View};
 use crate::claude::{self, Event, Question, Status};
 use crate::dates::readable;
+use crate::project::{self, IMAGE_TYPES};
 use crate::proposals::{self, Proposal, State};
 use crate::research::{Reader, with_living};
 use crate::settings::local_dir;
 use crate::tree::display_name;
+use crate::{import, web};
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -14,7 +16,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
@@ -25,13 +27,41 @@ use std::fs;
 use std::path::Path;
 use std::process::Child;
 
-/// What Claude can be asked with one click: a name, what it does, and the skill that tells Claude how
-const TASKS: [(&str, &str, &str); 1] = [(
-    "Check the tree",
-    "Looks for impossible dates, people who are in the tree twice and facts without a source, and proposes \
-     corrections. Works without the internet.",
-    include_str!("skills/check.md"),
-)];
+/// What Claude can be asked with one click
+#[derive(Clone, Copy, PartialEq)]
+enum Task {
+    Check,
+    Verify,
+    Relatives,
+    Read,
+}
+
+const TASKS: [(Task, &str, &str); 4] = [
+    (
+        Task::Check,
+        "Check the tree",
+        "Looks for impossible dates, people who are in the tree twice and facts without a source. Works without the \
+         internet.",
+    ),
+    (
+        Task::Verify,
+        "Verify a person",
+        "Searches your resources for the records behind their name, birth and parents, and proposes the evidence.",
+    ),
+    (
+        Task::Relatives,
+        "Find relatives",
+        "Searches your resources for parents, brothers and sisters, partners and children who are not in the tree.",
+    ),
+    (
+        Task::Read,
+        "Read a document",
+        "Reads a photo or a scan of a record, also old handwriting, and proposes what it says.",
+    ),
+];
+
+/// What Claude has to know about the records of the region, for all work with records
+const REGION: &str = include_str!("skills/region.md");
 
 const SETUP: &str = "https://code.claude.com/docs/en/setup";
 
@@ -67,6 +97,8 @@ pub struct Agent {
     pub status: Status,
     chat: Chat,
     proposals: Vec<Proposal>,
+    /// A task had to wait because there is no place to search
+    needs_resources: bool,
     running: Option<Child>,
     /// Counts the questions, so that what a stopped one still says is not heard
     question: usize,
@@ -96,6 +128,7 @@ impl Agent {
             status: Status::Unknown,
             chat: Chat::default(),
             proposals: Vec::new(),
+            needs_resources: false,
             running: None,
             question: 0,
             input,
@@ -154,6 +187,11 @@ fn doing(tool: &str, times: usize) -> String {
         "read_source" => ("Read a source", "Read sources"),
         "list_proposals" => ("Looked at the proposals", "Looked at the proposals"),
         "propose" => ("Made a proposal", "Made proposals"),
+        "read_notes" => ("Read research notes", "Read research notes"),
+        "list_resources" => ("Looked at the resources", "Looked at the resources"),
+        "open_page" => ("Opened a page", "Opened pages"),
+        "open_document" => ("Looked at the document", "Looked at the document"),
+        "suggest_resource" => ("Suggested a place to search", "Suggested places to search"),
         "write_note" => ("Wrote a research note", "Wrote research notes"),
         other => (other, other),
     };
@@ -186,12 +224,73 @@ impl App {
         }
     }
 
-    fn start_task(&mut self, task: usize, cx: &mut Context<Self>) {
-        let (name, _, skill) = TASKS[task];
-        let text = match Reader::open(&self.dir(), self.agent.chat.living) {
-            Ok(reader) => format!("{skill}\nThe tree: {}", reader.overview()),
-            Err(_) => skill.into(), // Claude's tools will say what is wrong
+    fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
+        let outcome = match task {
+            Task::Check => {
+                self.ask_with("Check the tree", &[include_str!("skills/check.md")], cx);
+                Ok(())
+            }
+            Task::Verify | Task::Relatives => self.start_search(task, window, cx),
+            Task::Read => {
+                self.choose(Ask::File, window, cx, |app, file, _, cx| app.read_document(file, cx));
+                Ok(())
+            }
         };
+        self.report(outcome, window, cx);
+    }
+
+    /// Work with the web is for one person, and needs places to search
+    fn start_search(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let Some(person) = self.inspected().cloned() else {
+            self.show(View::Tree, window, cx);
+            window.push_notification("Click someone, then the robot above their name.", cx);
+            return Ok(());
+        };
+        if self.project.as_ref().is_some_and(|p| p.resources.is_empty()) {
+            self.agent.needs_resources = true;
+            return Ok(());
+        }
+        let reader = Reader::open(&self.dir(), self.agent.chat.living)?;
+        if reader.find_open(&person.id).is_err() {
+            return Err(format!(
+                "{} may be alive and is hidden from Claude. Tick \"Include living people\" to go on.",
+                display_name(&person)
+            ));
+        }
+        let (what, skill) = match task {
+            Task::Verify => ("Verify", include_str!("skills/verify.md")),
+            _ => ("Find relatives of", include_str!("skills/relatives.md")),
+        };
+        let about = format!("The person: [[{}]]", person.id);
+        self.ask_with(&format!("{what} {}", display_name(&person)), &[skill, REGION, &about], cx);
+        Ok(())
+    }
+
+    /// Claude gets a copy of the file, which can be cleared in Preferences
+    fn read_document(&mut self, file: &Path, cx: &mut Context<Self>) -> Outcome {
+        let ending = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ending != "pdf" && !IMAGE_TYPES.contains(&ending.as_str()) {
+            return Err(format!("Claude can read PDF files and pictures ({}).", IMAGE_TYPES.join(", ")));
+        }
+        let name = project::file_name(&file.file_stem().unwrap_or_default().to_string_lossy());
+        let name = import::add_file_as(&web::documents_dir(&self.dir())?, &name, &format!(".{ending}"), file)?;
+        let about = format!("The document: {name}");
+        self.ask_with(&format!("Read {name}"), &[include_str!("skills/read.md"), REGION, &about], cx);
+        Ok(())
+    }
+
+    fn suggest_resources(&mut self, cx: &mut Context<Self>) {
+        self.agent.needs_resources = false;
+        self.ask_with("Suggest places to search", &[include_str!("skills/suggest.md")], cx);
+    }
+
+    /// Asks with everything that Claude has to know for a task. The chat shows only its name.
+    fn ask_with(&mut self, name: &str, skills: &[&str], cx: &mut Context<Self>) {
+        let mut text = skills.join("\n");
+        // Claude's tools will say what is wrong with a tree that can't be read
+        if let Ok(reader) = Reader::open(&self.dir(), self.agent.chat.living) {
+            text += &format!("\n\nThe tree: {}", reader.overview());
+        }
         self.ask(name, &text, cx);
     }
 
@@ -303,6 +402,7 @@ impl App {
         let empty = agent.chat.items.is_empty();
         let page = div().w_full().max_w(px(760.0)).mx_auto().px_8().py_6().v_flex().gap_4();
         let page = if empty { page.child(self.agent_start(cx)) } else { page.children(self.chat_items(cx)) };
+        let page = page.when(!empty, |page| page.children(self.resource_question(cx)));
         let page = page.when(!empty && !ready && agent.running.is_none(), |page| page.children(self.setup(cx)));
         let scroll = &agent.scroll;
         let chat = div()
@@ -332,9 +432,16 @@ impl App {
         let about = "Claude can go through the tree and propose changes. Nothing is changed until you accept it, and \
                      people who may be alive stay hidden from Claude unless you allow it.";
         let tasks = (self.agent.status == Status::Ready).then(|| {
-            let tasks = TASKS.iter().enumerate().map(|(i, (name, about, _))| {
-                let button = Button::new(SharedString::from(format!("task {i}"))).primary().label("Start");
-                let button = button.on_click(cx.listener(move |app, _, _, cx| app.start_task(i, cx)));
+            let person = self.inspected().map(|p| display_name(p).to_string());
+            let tasks = TASKS.iter().enumerate().map(|(i, &(task, name, about))| {
+                let searches = matches!(task, Task::Verify | Task::Relatives);
+                let label = if searches && person.is_none() { "Choose" } else { "Start" };
+                let button = Button::new(SharedString::from(format!("task {i}"))).primary().label(label);
+                let button = button.on_click(cx.listener(move |app, _, window, cx| app.start_task(task, window, cx)));
+                let name = match &person {
+                    Some(person) if searches => format!("{name}: {person}"),
+                    _ => name.to_string(),
+                };
                 div()
                     .h_flex()
                     .gap_4()
@@ -347,8 +454,8 @@ impl App {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::BOLD).child(*name))
-                            .child(div().text_color(muted).child(*about)),
+                            .child(div().font_weight(FontWeight::BOLD).child(name))
+                            .child(div().text_color(muted).child(about)),
                     )
                     .child(button)
             });
@@ -360,7 +467,35 @@ impl App {
             .child(div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("Claude"))
             .child(div().text_color(muted).child(about))
             .children(self.setup(cx))
+            .children(self.resource_question(cx))
             .children(tasks)
+    }
+
+    /// Claude asks for places to search before it starts
+    fn resource_question(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let none = self.project.as_ref().is_some_and(|p| p.resources.is_empty());
+        if !self.agent.needs_resources || !none {
+            return None;
+        }
+        let add = Button::new("add-resource").primary().label("Add a resource");
+        let add = add.on_click(cx.listener(|app, _, window, cx| app.new_resource(window, cx)));
+        let suggest = Button::new("suggest").label("Let Claude suggest some");
+        let suggest = suggest.on_click(cx.listener(|app, _, _, cx| app.suggest_resources(cx)));
+        let theme = cx.theme();
+        let text = "Claude opens only websites that you list: an index of marriages, death records, a gallery of \
+                    cemetery photos, an archive. Add at least one, then start again.";
+        Some(
+            div()
+                .v_flex()
+                .gap_2()
+                .p_4()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.primary)
+                .child(div().font_weight(FontWeight::BOLD).child("Where may Claude search?"))
+                .child(div().text_color(theme.muted_foreground).child(text))
+                .child(div().h_flex().gap_2().pt_1().child(add).child(suggest)),
+        )
     }
 
     /// What is missing before Claude can be used
@@ -454,6 +589,20 @@ impl App {
             let fresh = Button::new("new-chat").ghost().small().label("New chat");
             fresh.on_click(cx.listener(|app, _, _, cx| app.new_chat(cx)))
         });
+        // the tasks stay at hand in a chat
+        let idle = agent.running.is_none() && agent.status == Status::Ready && !agent.chat.items.is_empty();
+        let person = self.inspected().is_some();
+        let tasks = TASKS.iter().filter(|(task, _, _)| person || !matches!(task, Task::Verify | Task::Relatives));
+        let tasks = tasks.map(|&(task, name, _)| {
+            let name = match (task, self.inspected()) {
+                (Task::Verify, Some(p)) => format!("Verify {}", display_name(p)),
+                (Task::Relatives, Some(p)) => format!("Find relatives of {}", display_name(p)),
+                _ => name.to_string(),
+            };
+            let button = Button::new(SharedString::from(format!("again {name}"))).small().label(name);
+            button.on_click(cx.listener(move |app, _, window, cx| app.start_task(task, window, cx)))
+        });
+        let tasks: Vec<_> = if idle { tasks.collect() } else { Vec::new() };
         let field = Textarea::new(&agent.input).aria_label("Message to Claude");
         div()
             .w_full()
@@ -463,6 +612,7 @@ impl App {
             .pb_4()
             .v_flex()
             .gap_2()
+            .when(!tasks.is_empty(), |column| column.child(div().flex().flex_wrap().gap_2().children(tasks)))
             .child(
                 div()
                     .flex()
@@ -507,7 +657,13 @@ impl App {
             person.map_or(id.clone(), |q| display_name(q).to_string())
         };
         let new = p.facts.iter().find(|fact| fact.key == "name").map(|fact| fact.new.clone()).unwrap_or_default();
-        let title = if p.person.is_empty() { format!("New person: {new}") } else { name(&p.person) };
+        let title = if let Some(resource) = &p.resource {
+            format!("Search in: {}", resource.title)
+        } else if p.person.is_empty() {
+            format!("New person: {new}")
+        } else {
+            name(&p.person)
+        };
         let place = self.people().iter().position(|q| q.id == p.person);
         let title = div().id(id("proposed")).test_support().font_weight(FontWeight::BOLD).child(title);
         let title = title.when_some(place, |title, i| {
@@ -541,6 +697,16 @@ impl App {
             rows.extend(
                 people.iter().map(|id| row(format!("Add {}", label.to_lowercase()), name(id).into_any_element())),
             );
+        }
+        if let Some(resource) = &p.resource {
+            let url = resource.url.clone();
+            let address = div().id(id("address")).cursor_pointer().text_color(link).truncate().child(url.clone());
+            let address = address.on_click(move |_, _, cx| cx.open_url(&url));
+            rows.push(row("Address".into(), address.into_any_element()));
+            rows.push(row("Covers".into(), resource.covers.clone().into_any_element()));
+            if resource.login {
+                rows.push(row("Access".into(), "Only you can open it".into_any_element()));
+            }
         }
         let decided = p.state != State::Waiting;
         let evidence = p.evidence.iter().enumerate().map(|(i, e)| {
@@ -705,5 +871,43 @@ mod tests {
         assert_eq!(items(&mut test).len(), 3);
         test.act(|window, cx| window.click("new-chat", cx));
         assert!(items(&mut test).is_empty());
+    }
+
+    #[gpui_kit::test]
+    async fn a_search_needs_a_person_and_a_resource(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path();
+        import::import(tree, Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
+        let mut test = Test::start(tree, cx).await;
+        let app = test.app.clone();
+        test.act(|_, cx| app.update(cx, |app, _| app.agent.status = Status::Ready));
+        test.act(|window, cx| window.click("Claude", cx));
+        test.act(|window, cx| window.click("task 1", cx)); // nobody is chosen: back to the tree
+        let card = test.card("Edith Marsh");
+        test.act(|window, cx| window.click(card, cx));
+        test.act(|window, cx| window.click("ask-claude", cx));
+        test.act(|window, cx| window.click("task 1", cx));
+        test.act(|window, cx| window.click("add-resource", cx));
+
+        test.act(|window, cx| window.input("Graves", cx)); // the title has the focus
+        test.act(|window, cx| window.click("url", cx));
+        test.act(|window, cx| window.input("https://example.org", cx));
+        for button in ["graves", "deaths", "login", "save"] {
+            test.act(|window, cx| window.click(button, cx));
+        }
+        let file = tree.join("resources/Graves.md");
+        let text = "---\ntitle: Graves\nurl: https://example.org\ncovers: deaths, graves\nlogin: true\n---\n";
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(app.read_with(&test.cx, |app, _| app.source.clone()).unwrap(), "Graves");
+        // by hand
+        fs::write(&file, text.replace("deaths,", "sermons,")).unwrap();
+        test.act(|_, cx| app.update(cx, |app, _| app.reload())).unwrap();
+        for button in ["edit", "births", "login", "save"] {
+            test.act(|window, cx| window.click(button, cx));
+        }
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("covers: births, graves, sermons\n") && !text.contains("login"), "{text}");
+        test.act(|window, cx| window.click("Claude", cx));
+        test.act(|window, _| assert!(window.try_find("add-resource").is_none()));
     }
 }

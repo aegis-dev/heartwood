@@ -1,17 +1,19 @@
-//! The sources of the tree: a list on the left, one of them on the right.
+//! Resources, where records can be searched, and sources, which say where something is known from: a list on the left,
+//! one of them on the right.
 
-use crate::app::{App, Ask, Outcome};
+use crate::app::{App, Ask, Outcome, View};
 use crate::form::Form;
-use crate::import;
 use crate::person::{fact, person_row};
-use crate::project::{self, IMAGE_TYPES, SOURCES, Source};
+use crate::project::{self, IMAGE_TYPES, RESOURCES, Resource, SOURCES, Source};
 use crate::tree::{display_name, years};
+use crate::{import, web};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, IconName, StyledExt};
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px, uniform_list,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px, relative,
+    uniform_list,
 };
 use std::path::Path;
 
@@ -26,6 +28,30 @@ impl App {
 
     fn chosen_source(&self) -> Option<&Source> {
         self.sources().iter().find(|s| Some(&s.id) == self.source.as_ref())
+    }
+
+    fn resources(&self) -> &[Resource] {
+        self.project.as_ref().map_or(&[], |p| &p.resources)
+    }
+
+    fn chosen_resource(&self) -> Option<&Resource> {
+        self.resources().iter().find(|r| Some(&r.id) == self.source.as_ref())
+    }
+
+    /// The folder that has the file of a source or a resource
+    pub fn folder_of(&self, id: &str) -> Option<&'static str> {
+        if self.sources().iter().any(|s| s.id == id) {
+            return Some(SOURCES);
+        }
+        self.resources().iter().any(|r| r.id == id).then_some(RESOURCES)
+    }
+
+    pub fn new_resource(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.unsaved(window, cx) {
+            self.view = View::Sources;
+            self.form = Some(Form::resource(&Resource::default(), "", window, cx));
+            cx.notify();
+        }
     }
 
     fn new_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -45,31 +71,40 @@ impl App {
     pub fn sources_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let content = if let Some(form) = &self.form {
-            let title = if form.is_new() { "New source" } else { "Edit source" };
+            let title = match (form.is_new(), form.is_resource()) {
+                (true, false) => "New source",
+                (true, true) => "New resource",
+                (false, false) => "Edit source",
+                (false, true) => "Edit resource",
+            };
             let title = div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child(title);
             div().v_flex().gap_4().child(title).child(self.edit_form(form, cx)).into_any_element()
         } else if let Some(source) = self.chosen_source() {
             self.source(source, cx).into_any_element()
+        } else if let Some(resource) = self.chosen_resource() {
+            self.resource(resource, cx).into_any_element()
         } else {
-            let text = if self.sources().is_empty() {
-                "Registers, books, letters and websites that say where something is known from. Each is a Markdown \
-                 file in the folder \"sources\"."
-            } else {
-                "Choose a source to read it and to see whose files refer to it."
+            let part = |title: &'static str, text: &'static str, button: Button| {
+                let text = div().text_color(theme.muted_foreground).child(text);
+                let title = div().text_size(px(19.0)).font_weight(FontWeight::BOLD).child(title);
+                div().v_flex().items_start().gap_2().child(title).child(text).child(button)
             };
-            let text = div().text_color(theme.muted_foreground).child(text);
+            let resource = Button::new("first-resource").label("New resource").icon(IconName::Plus);
+            let source = Button::new("first-source").label("New source").icon(IconName::Plus);
             div()
                 .v_flex()
-                .items_start()
-                .gap_3()
-                .child(div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("Sources"))
-                .child(text)
-                .child(
-                    Button::new("first-source")
-                        .label("New source")
-                        .icon(IconName::Plus)
-                        .on_click(cx.listener(|app, _, window, cx| app.new_source(window, cx))),
-                )
+                .gap_8()
+                .child(part(
+                    "Resources",
+                    "Where to search for what is not known yet: indexes of births and marriages, death records, photos \
+                     of graves, archives. Claude opens only the websites that are listed here.",
+                    resource.on_click(cx.listener(|app, _, window, cx| app.new_resource(window, cx))),
+                ))
+                .child(part(
+                    "Cited sources",
+                    "What the tree already rests on: a register, a book, a letter. People's files link to them.",
+                    source.on_click(cx.listener(|app, _, window, cx| app.new_source(window, cx))),
+                ))
                 .into_any_element()
         };
         // each source starts at the top
@@ -82,42 +117,52 @@ impl App {
 
     fn source_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let add = Button::new("new-source").ghost().icon(IconName::Plus).tooltip("New source");
-        let add = add.on_click(cx.listener(|app, _, window, cx| app.new_source(window, cx)));
-        let total = self.sources().len();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let head = |title: String, add: Button| {
+            let title = div().text_color(muted).child(title);
+            div().flex_none().h_flex().justify_between().pl_4().pr_2().py_2().child(title).child(add)
+        };
+        let add_resource = Button::new("new-resource").ghost().icon(IconName::Plus).tooltip("New resource");
+        let add_resource = add_resource.on_click(cx.listener(|app, _, window, cx| app.new_resource(window, cx)));
+        let add_source = Button::new("new-source").ghost().icon(IconName::Plus).tooltip("New source");
+        let add_source = add_source.on_click(cx.listener(|app, _, window, cx| app.new_source(window, cx)));
+        let (resources, total) = (self.resources(), self.sources().len());
+        let resource_rows = resources.iter().map(|r| {
+            let about = r.covers.clone().unwrap_or_else(|| "not said what it has".into());
+            self.row(r.id.clone(), r.title.clone(), about, cx)
+        });
+        let resource_rows: Vec<_> = resource_rows.collect();
         let rows = cx.processor(|app: &mut App, range: std::ops::Range<usize>, _, cx| {
-            range.map(|i| app.source_row(&app.sources()[i], cx)).collect::<Vec<_>>()
+            let row = |i: usize| {
+                let s = &app.sources()[i];
+                let about = [s.author.clone(), Some(count(s.cited_by.len(), "person", "people"))];
+                let about = about.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                app.row(s.id.clone(), s.title.clone(), about, cx)
+            };
+            range.map(row).collect::<Vec<_>>()
         });
         div()
             .w(px(290.0))
             .flex_none()
             .h_full()
             .v_flex()
-            .bg(theme.sidebar)
+            .bg(cx.theme().sidebar)
             .border_r_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .h_flex()
-                    .justify_between()
-                    .pl_4()
-                    .pr_2()
-                    .py_2()
-                    .child(div().text_color(theme.muted_foreground).child(count(total, "source", "sources")))
-                    .child(add),
-            )
+            .border_color(border)
+            .child(head(count(resources.len(), "resource", "resources"), add_resource))
+            .child(div().id("resources").flex_none().max_h(relative(0.45)).overflow_y_scroll().children(resource_rows))
+            .child(div().mt_2().border_t_1().border_color(border))
+            .child(head(count(total, "cited source", "cited sources"), add_source))
             .child(uniform_list("sources", total, rows).flex_1().min_h_0())
     }
 
-    fn source_row(&self, source: &Source, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, id: String, title: String, about: String, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (accent, id) = (theme.accent, source.id.clone());
-        let about = [source.author.clone(), Some(count(source.cited_by.len(), "person", "people"))];
-        let about = about.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let accent = theme.accent;
         let row = div()
             .id(SharedString::from(format!("source {id}")))
             .role(Role::Button)
-            .aria_label(source.title.clone())
+            .aria_label(title.clone())
             .tab_index(0)
             .px_2()
             .py_1()
@@ -126,10 +171,58 @@ impl App {
             .hover(|style| style.bg(accent.opacity(0.6)))
             .focus_visible(|style| style.bg(accent))
             .when(self.source.as_ref() == Some(&id), |row| row.bg(accent))
-            .child(div().truncate().child(source.title.clone()))
+            .child(div().truncate().child(title))
             .child(div().truncate().text_size(px(13.0)).text_color(theme.muted_foreground).child(about))
             .on_click(cx.listener(move |app, _, window, cx| app.click_source(&id, window, cx)));
         div().w_full().px_2().pb(px(2.0)).child(row).into_any_element()
+    }
+
+    fn resource(&self, resource: &Resource, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let edit = Button::new("edit").ghost().label("Edit").on_click(cx.listener(|app, _, window, cx| {
+            let Some(resource) = app.chosen_resource().cloned() else { return };
+            app.form = Some(Form::resource(&resource, &app.source_note, window, cx));
+            cx.notify();
+        }));
+        let id = resource.id.clone();
+        let file = Button::new("file").ghost().label("Show file").on_click(cx.listener(move |app, _, window, cx| {
+            match project::file(&app.dir(), RESOURCES, &id) {
+                Ok(file) => cx.reveal_path(&file),
+                Err(e) => app.report(Err(e), window, cx),
+            }
+        }));
+        let mut facts = Vec::new();
+        if let Some(url) = &resource.url {
+            facts.push(self.address(url.clone(), cx));
+        }
+        if let Some(covers) = &resource.covers {
+            facts.push(fact("Covers", div().child(covers.clone()), cx));
+        }
+        let by_hand = resource.login || resource.url.as_deref().is_some_and(web::by_hand);
+        let who = if by_hand {
+            "Only you can open it. Claude will say what to look for there, and can read what you download."
+        } else {
+            "Claude can open its pages, slowly and as the site allows it."
+        };
+        facts.push(fact("Claude", div().child(who), cx));
+        let title = div().text_size(px(25.0)).line_height(px(31.0)).font_weight(FontWeight::BOLD);
+        div()
+            .v_flex()
+            .gap_4()
+            .child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .child(title.child(resource.title.clone()))
+                    .child(div().h_flex().gap_1().ml(px(-10.0)).child(edit).child(file)),
+            )
+            .child(div().v_flex().gap_1().children(facts))
+            .child(self.show_note(format!("resource note {}", resource.id), &self.source_note, cx))
+    }
+
+    fn address(&self, url: String, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let label = div().w_full().truncate().child(url.clone());
+        let link = div().id("url").cursor_pointer().text_color(cx.theme().link).child(label);
+        fact("Web address", link.on_click(cx.listener(move |app, _, window, cx| app.follow(&url, window, cx))), cx)
     }
 
     fn source(&self, source: &Source, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -165,10 +258,7 @@ impl App {
         let texts = texts.into_iter().filter_map(|(label, text)| Some(fact(label, div().child(text.clone()?), cx)));
         let mut facts: Vec<_> = texts.collect();
         if let Some(url) = source.url.clone() {
-            let label = div().w_full().truncate().child(url.clone());
-            let link = div().id("url").cursor_pointer().text_color(cx.theme().link).child(label);
-            let link = link.on_click(cx.listener(move |app, _, window, cx| app.follow(&url, window, cx)));
-            facts.push(fact("Web address", link, cx));
+            facts.push(self.address(url, cx));
         }
 
         let attached = source.file.as_ref().and_then(|name| {

@@ -1,9 +1,11 @@
 //! What the agent can do, as a server for the Model Context Protocol: Claude starts this program with
 //! `--mcp folder` and they exchange lines of JSON. It reads the tree and proposes changes, and writes no file of it.
 
-use crate::proposals::{self, Evidence, FACTS, Fact, Proposal, State};
+use crate::proposals::{self, Evidence, FACTS, Fact, NewResource, Proposal, State};
 use crate::research::Reader;
+use crate::web::{self, Part, Shown};
 use crate::{gedcom::clean, project};
+use base64::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -44,7 +46,8 @@ fn tools() -> Value {
         "source": {"type": "string", "description": "The id of a source in the tree. For a new source its title, with a url"},
         "place": {"type": "string", "description": "Where in the source: page, entry, number"},
         "quote": {"type": "string", "description": "The original words"},
-        "url": {"type": "string", "description": "The page where it can be seen"},
+        "url": {"type": "string", "description": "The page, picture or PDF where it can be seen"},
+        "file": {"type": "string", "description": "The name of the attached document, if it is from one"},
     }}});
     let tool = |name: &str, description: &str, required: &[&str], properties: Value| {
         json!({
@@ -52,10 +55,13 @@ fn tools() -> Value {
             "description": description,
             "inputSchema": {"type": "object", "properties": properties, "required": required},
             // proposing leaves the tree as it is too
-            "annotations": {"readOnlyHint": name != "propose" && name != "write_note", "destructiveHint": false,
-                "openWorldHint": false},
+            "annotations": {"readOnlyHint": !["propose", "suggest_resource", "write_note"].contains(&name),
+                "destructiveHint": false, "openWorldHint": name == "open_page"},
         })
     };
+    let area = json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description":
+        "For pictures: left, top, right and bottom in percent, to see a part of it larger"});
+    let part = json!({"type": "integer", "minimum": 1, "description": "Which part of a long text, or page of a PDF"});
     json!([
         tool(
             "find_people",
@@ -78,6 +84,35 @@ fn tools() -> Value {
             &["id"],
             json!({"id": {"type": "string"}})
         ),
+        tool(
+            "list_resources",
+            "The places where the user lets you search, with what they cover and how to use them.",
+            &[],
+            json!({})
+        ),
+        tool(
+            "open_page",
+            "Open a web page, a picture or a scanned PDF on the site of a resource. Pages are kept, so opening one \
+            again costs nothing.",
+            &["url"],
+            json!({"url": {"type": "string"}, "part": part, "area": area,
+                "again": {"type": "boolean", "description": "Fetch it anew instead of taking the kept one"}})
+        ),
+        tool(
+            "open_document",
+            "Open a picture or a scanned PDF that the user attached, or the file of a source.",
+            &["name"],
+            json!({"name": {"type": "string"}, "part": part, "area": area})
+        ),
+        tool(
+            "suggest_resource",
+            "Propose another place to search. The user decides if you may use it.",
+            &["title", "url", "reason"],
+            json!({"title": {"type": "string"}, "url": {"type": "string"},
+                "covers": {"type": "string", "description": "Any of births, marriages, deaths, graves, lists, other"},
+                "login": {"type": "boolean", "description": "Only for people with an account"},
+                "reason": {"type": "string", "description": "What it is good for and how to search it"}})
+        ),
         tool("list_proposals", "Your proposals so far and what the user decided.", &[], json!({})),
         tool(
             "propose",
@@ -94,6 +129,12 @@ fn tools() -> Value {
                 "confidence": {"type": "string", "enum": ["certain", "likely", "unsure"]},
                 "reason": {"type": "string", "description": "Why, in one or two sentences for the user"},
             })
+        ),
+        tool(
+            "read_notes",
+            "Notes of earlier research. Without a title, the titles.",
+            &[],
+            json!({"title": {"type": "string"}})
         ),
         tool(
             "write_note",
@@ -132,37 +173,76 @@ impl Server {
             "tools/call" => {
                 let result = self.call(text(params, "name"), &params["arguments"]);
                 let failed = result.is_err();
-                let text = result.unwrap_or_else(|e| e);
-                json!({"content": [{"type": "text", "text": text}], "isError": failed})
+                let content = result.unwrap_or_else(|e| vec![Shown::Text(e)]).into_iter().map(|shown| match shown {
+                    Shown::Text(text) => json!({"type": "text", "text": text}),
+                    Shown::Picture(jpeg) => {
+                        let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
+                        json!({"type": "image", "data": data, "mimeType": "image/jpeg"})
+                    }
+                });
+                json!({"content": content.collect::<Vec<_>>(), "isError": failed})
             }
             _ => return failed(id, -32601, "There is no such method"),
         };
         Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
     }
 
-    fn call(&self, tool: &str, input: &Value) -> Result<String, String> {
+    fn call(&self, tool: &str, input: &Value) -> Result<Vec<Shown>, String> {
         // read each time: the user and other programs change the files meanwhile
         let reader = Reader::open(&self.tree, self.living)?;
+        match tool {
+            "open_page" => {
+                let again = input["again"].as_bool().unwrap_or(false);
+                let page = web::open(&self.tree, &reader.project.resources, text(input, "url"), again)?;
+                web::show(&page, &part(input))
+            }
+            "open_document" => {
+                let path = self.document(&reader, text(input, "name"))?;
+                let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the document: {e}"))?;
+                web::show_file(&bytes, &part(input))
+            }
+            _ => self.say(&reader, tool, input).map(|text| vec![Shown::Text(text)]),
+        }
+    }
+
+    /// A file that was attached for Claude, or that belongs to a source which may be shown
+    fn document(&self, reader: &Reader, name: &str) -> Result<PathBuf, String> {
+        let attached = documents(&self.tree);
+        if attached.iter().any(|file| file == name) {
+            return Ok(web::documents_dir(&self.tree)?.join(name));
+        }
+        if let Some(file) = reader.source_files().find(|file| *file == name) {
+            let file = crate::import::percent_decode(file);
+            return project::attachment(&self.tree, &file).ok_or("This file is not in the tree.".into());
+        }
+        Err(format!("There is no document \"{name}\". Attached are: {}.", attached.join(", ")))
+    }
+
+    /// The tools that answer with a text
+    fn say(&self, reader: &Reader, tool: &str, input: &Value) -> Result<String, String> {
         match tool {
             "find_people" => Ok(reader.find_people(text(input, "words"))),
             "read_person" => reader.person(text(input, "id")),
             "check_tree" => Ok(format!("{}\n\n{}", reader.overview(), reader.check())),
             "list_sources" => Ok(reader.sources()),
             "read_source" => reader.source(text(input, "id")),
-            "list_proposals" => Ok(self.proposals(&reader)),
-            "propose" => {
-                let proposal = proposal(&reader, input)?;
-                let waiting = proposals::list(&self.tree);
-                let same = |p: &&Proposal| Proposal { number: 0, ..Proposal::clone(p) } == proposal;
-                if let Some(same) = waiting.iter().find(same) {
-                    return Err(format!("You have proposed this already, it is number {}.", same.number));
-                }
-                let number = proposals::add(&self.tree, &proposal)?;
-                Ok(format!("Proposal {number} waits for the user's decision."))
-            }
+            "list_resources" => reader.resources(),
+            "suggest_resource" => self.keep(&new_resource(reader, input)?),
+            "list_proposals" => Ok(self.proposals(reader)),
+            "read_notes" => reader.notes(text(input, "title")),
+            "propose" => self.keep(&proposal(reader, input)?),
             "write_note" => write_note(&self.tree, text(input, "title"), text(input, "text")),
             _ => Err(format!("There is no tool \"{tool}\".")),
         }
+    }
+
+    fn keep(&self, proposal: &Proposal) -> Result<String, String> {
+        let same = |p: &&Proposal| Proposal { number: 0, ..Proposal::clone(p) } == *proposal;
+        if let Some(same) = proposals::list(&self.tree).iter().find(same) {
+            return Err(format!("You have proposed this already, it is number {}.", same.number));
+        }
+        let number = proposals::add(&self.tree, proposal)?;
+        Ok(format!("Proposal {number} waits for the user's decision."))
     }
 
     fn proposals(&self, reader: &Reader) -> String {
@@ -175,12 +255,45 @@ impl Server {
                 State::Rejected => "rejected by the user",
                 State::Undone => "accepted, then undone by the user",
             };
-            let person = person.unwrap_or_else(|| "someone new".into());
+            let person = match &p.resource {
+                Some(resource) => format!("the resource {}", resource.title),
+                None => person.unwrap_or_else(|| "someone new".into()),
+            };
             format!("{}. {person}, {}: {state}", p.number, facts.join(", "))
         });
         let lines: Vec<String> = lines.collect();
         if lines.is_empty() { "There are none yet.".into() } else { lines.join("\n") }
     }
+}
+
+fn part(input: &Value) -> Part {
+    let area = input["area"].as_array().map(|area| area.iter().filter_map(|n| Some(n.as_f64()? as f32)));
+    let area = area.and_then(|area| area.collect::<Vec<_>>().try_into().ok());
+    Part { number: input["part"].as_u64().unwrap_or(1) as usize, area }
+}
+
+/// The names of what the user attached
+pub fn documents(tree: &Path) -> Vec<String> {
+    let files = web::documents_dir(tree).ok().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten();
+    let mut names: Vec<String> = files.flatten().map(|file| file.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+fn new_resource(reader: &Reader, input: &Value) -> Result<Proposal, String> {
+    let (title, url) = (clean(text(input, "title")), clean(text(input, "url")));
+    if title.is_empty() || !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("A resource needs a title and a web address.".into());
+    }
+    if reader.project.resources.iter().any(|r| r.url.as_ref() == Some(&url)) {
+        return Err("This is a resource already.".into());
+    }
+    let login = input["login"].as_bool().unwrap_or(false) || web::by_hand(&url);
+    Ok(Proposal {
+        resource: Some(NewResource { title, url, covers: clean(text(input, "covers")), login }),
+        reason: text(input, "reason").trim().to_string(),
+        ..Default::default()
+    })
 }
 
 /// What the agent proposes, once it holds together
@@ -211,12 +324,18 @@ fn proposal(reader: &Reader, input: &Value) -> Result<Proposal, String> {
     let mut evidence: Vec<Evidence> = Vec::new();
     for item in input["evidence"].as_array().into_iter().flatten() {
         let mut item: Evidence = serde_json::from_value(item.clone()).map_err(|e| format!("evidence: {e}"))?;
+        let attached = documents(&reader.project.path).contains(&item.file);
+        if !item.file.is_empty() && !attached {
+            return Err(format!("There is no attached document \"{}\".", item.file));
+        }
         item.source = match reader.find_source(&item.source) {
             Some(source) => source.id.clone(),
-            None if !clean(&item.source).is_empty() && item.url.starts_with("http") => clean(&item.source),
+            None if !clean(&item.source).is_empty() && (attached || item.url.starts_with("http")) => {
+                clean(&item.source)
+            }
             None => {
                 return Err(format!(
-                    "There is no source \"{}\". Use an id from list_sources, or give the url of a new source.",
+                    "There is no source \"{}\". Use an id from list_sources, or give the url or file of a new source.",
                     item.source
                 ));
             }
@@ -386,5 +505,40 @@ mod tests {
 
         assert!(call(&server, "write_note", json!({"title": "../a: b", "text": "Looked."})).1);
         assert_eq!(std::fs::read_dir(dir.path().join("research")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn searches_and_reads() {
+        let (dir, server) = server(false);
+        let tree = dir.path();
+        assert!(call(&server, "list_resources", json!({})).0.contains("no resources"));
+        let scan = web::tests::jpeg(300, 300);
+        let head = "200 OK\r\nContent-Type: image/jpeg\r\n".to_string();
+        let (site, _) = web::tests::website(vec![("/34.jpg", head, scan.clone())]);
+        let url = format!("{site}/34.jpg");
+        assert!(!call(&server, "open_page", json!({"url": url})).1);
+        assert!(call(&server, "suggest_resource", json!({"title": "Hull", "url": site, "reason": "By year."})).1);
+        proposals::accept(tree, proposals::list(tree).remove(0)).unwrap();
+        assert!(call(&server, "list_resources", json!({})).0.contains("By year."));
+        assert!(call(&server, "open_page", json!({"url": url, "area": [0, 0, 50, 50]})).1);
+
+        // the scan goes into the tree with what it proves
+        let evidence = json!([{"fact": "born", "source": "Hull 1926", "url": url}]);
+        let born = json!({"person": "Edith Marsh", "facts": {"born": "1926"}, "evidence": evidence, "reason": "x",
+            "confidence": "likely"});
+        assert!(call(&server, "propose", born).1);
+        proposals::accept(tree, proposals::list(tree).remove(1)).unwrap();
+        assert_eq!(std::fs::read(tree.join("media/Hull 1926.jpg")).unwrap(), scan);
+
+        assert!(call(&server, "read_source", json!({"id": "Hull 1926"})).0.contains("file: media/Hull 1926.jpg"));
+        assert!(call(&server, "open_document", json!({"name": "media/Hull 1926.jpg"})).1);
+        assert!(!call(&server, "open_document", json!({"name": "people/Edith Marsh.md"})).1);
+        assert!(!call(&server, "open_document", json!({"name": "../chat.json"})).1);
+
+        assert!(call(&server, "write_note", json!({"title": "Marsh", "text": "Not in Hull. See [[Rose Oakley]]."})).1);
+        let titles = call(&server, "read_notes", json!({})).0;
+        assert!(titles.ends_with(" Marsh"), "{titles}");
+        assert_eq!(call(&server, "read_notes", json!({"title": titles})).0, "Not in Hull. See (living person).");
+        assert!(!call(&server, "read_notes", json!({"title": "../people/Edith Marsh"})).1);
     }
 }

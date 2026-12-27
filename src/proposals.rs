@@ -3,8 +3,9 @@
 
 use crate::dates::today;
 use crate::gedcom::clean;
-use crate::project::{self, PEOPLE, SOURCES};
+use crate::project::{self, PEOPLE, RESOURCES, SOURCES};
 use crate::settings::local_dir;
+use crate::{import, web};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,8 +49,20 @@ pub struct Proposal {
     pub verify: bool,
     pub confidence: String,
     pub reason: String,
+    /// Instead of all that, a new place to search
+    pub resource: Option<NewResource>,
     /// The files that were changed, once accepted
     pub files: Vec<Changed>,
+    /// Pictures and documents that were copied into the tree
+    pub copied: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NewResource {
+    pub title: String,
+    pub url: String,
+    pub covers: String,
+    pub login: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -70,6 +83,8 @@ pub struct Evidence {
     pub place: String,
     pub quote: String,
     pub url: String,
+    /// The name of a document that the user attached
+    pub file: String,
 }
 
 /// A file before and after, for undoing
@@ -90,8 +105,26 @@ fn plain(text: &str) -> String {
 }
 
 impl Evidence {
-    /// "Born: [[Hull parish register]], p. 12: "..."", with the source's id
-    fn line(&self, id: &str) -> String {
+    /// The picture or document that shows it, with the ending of its name
+    fn scan(&self, tree: &Path) -> Option<(PathBuf, String)> {
+        if !self.file.is_empty() {
+            let path = web::documents_dir(tree).ok()?.join(project::file_name(&self.file));
+            let ending = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+            return path.is_file().then_some((path, ending));
+        }
+        let page = web::kept(tree, &self.url)?;
+        let ending = match page.kind.as_str() {
+            "image/jpeg" => ".jpg",
+            "image/png" => ".png",
+            "image/webp" => ".webp",
+            "application/pdf" => ".pdf",
+            _ => return None,
+        };
+        Some((page.body, ending.into()))
+    }
+
+    /// "Born: [[Hull parish register]], p. 12: "..."", with the source's id and a scan in the project
+    fn line(&self, id: &str, scan: Option<&String>) -> String {
         let fact = Some(plain(label(&self.fact))).filter(|fact| !fact.is_empty());
         let place = Some(plain(&self.place)).filter(|place| !place.is_empty());
         let web = self.url.starts_with("https://") || self.url.starts_with("http://");
@@ -101,6 +134,7 @@ impl Evidence {
             format!("[[{id}]]"),
             place.map(|place| format!(", {place}")).unwrap_or_default(),
             if web { format!(" ([page](<{}>))", self.url) } else { String::new() },
+            scan.map(|path| format!(", [[{path}|scan]]")).unwrap_or_default(),
             Some(plain(&self.quote)).filter(|q| !q.is_empty()).map(|q| format!(": \"{q}\"")).unwrap_or_default(),
         ]
         .concat()
@@ -149,6 +183,7 @@ fn keep(tree: &Path, proposal: &Proposal) -> Result<(), String> {
 struct Changes<'a> {
     tree: &'a Path,
     files: Vec<(PathBuf, Option<String>)>,
+    copied: Vec<PathBuf>,
 }
 
 impl Changes<'_> {
@@ -182,6 +217,16 @@ fn restore(path: &Path, before: &Option<String>) -> Result<(), String> {
 
 fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
     let tree = changes.tree;
+    if let Some(resource) = &proposal.resource {
+        let id = changes.create(RESOURCES, &resource.title)?;
+        let texts = vec![
+            ("title", Some(clean(&resource.title))),
+            ("url", Some(clean(&resource.url))),
+            ("covers", Some(clean(&resource.covers)).filter(|covers| !covers.is_empty())),
+            ("login", resource.login.then(|| "true".into())),
+        ];
+        return project::save(&project::file(tree, RESOURCES, &id)?, &texts, Some(&proposal.reason));
+    }
     let project = project::open(tree)?;
     let id = if proposal.person.is_empty() {
         let name = proposal.facts.iter().find(|fact| fact.key == "name").ok_or("A new person needs a name.")?;
@@ -210,6 +255,7 @@ fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
 
     let mut lines = Vec::new();
     let mut made: Vec<(String, String)> = Vec::new();
+    let mut scans: Vec<(PathBuf, String)> = Vec::new();
     for evidence in &proposal.evidence {
         let wanted = project::key(&evidence.source);
         let known = project.sources.iter().find(|s| project::key(&s.id) == wanted).map(|s| s.id.clone());
@@ -225,7 +271,28 @@ fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
                 id
             }
         };
-        lines.push(evidence.line(&source));
+        // a copy in the tree, because a website can go away and the pages that were fetched can be cleared
+        let mut scan = None;
+        if let Some((from, ending)) = evidence.scan(tree) {
+            let known = scans.iter().find(|(path, _)| *path == from).map(|(_, copy)| copy.clone());
+            let copy = match known {
+                Some(copy) => copy,
+                None => {
+                    let name = import::add_file_as(&tree.join("media"), &source, &ending, &from)?;
+                    changes.copied.push(tree.join("media").join(&name));
+                    format!("media/{name}")
+                }
+            };
+            if made.iter().any(|(_, id)| *id == source) {
+                let file = project::file(tree, SOURCES, &source)?;
+                if project::value(&file, "file")?.is_empty() {
+                    project::save(&file, &vec![("file", Some(copy.clone()))], None)?;
+                }
+            }
+            scans.push((from, copy.clone()));
+            scan = Some(copy);
+        }
+        lines.push(evidence.line(&source, scan.as_ref()));
     }
     if !lines.is_empty() {
         project::add_evidence(&path, &lines)?;
@@ -249,13 +316,14 @@ fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
 
 /// Writes a proposal into the tree: all of it or nothing
 pub fn accept(tree: &Path, mut proposal: Proposal) -> Result<(), String> {
-    let mut changes = Changes { tree, files: Vec::new() };
+    let mut changes = Changes { tree, files: Vec::new(), copied: Vec::new() };
     let mut done = apply(&proposal, &mut changes);
     if done.is_ok() {
         for (path, before) in &changes.files {
             let after = fs::read_to_string(path).map_err(|e| e.to_string())?;
             proposal.files.push(Changed { path: path.clone(), before: before.clone(), after });
         }
+        proposal.copied = changes.copied.clone();
         proposal.state = State::Accepted;
         done = keep(tree, &proposal); // without it there is no undo
     }
@@ -263,6 +331,7 @@ pub fn accept(tree: &Path, mut proposal: Proposal) -> Result<(), String> {
         for (path, before) in changes.files.iter().rev() {
             restore(path, before)?;
         }
+        changes.copied.iter().for_each(|path| drop(fs::remove_file(path)));
     }
     done
 }
@@ -289,6 +358,8 @@ pub fn undo(tree: &Path, mut proposal: Proposal) -> Result<(), String> {
         }
         return Err(format!("This can't be undone by itself. {problem}"));
     }
+    proposal.copied.iter().for_each(|path| drop(fs::remove_file(path)));
+    proposal.copied.clear();
     proposal.files.clear();
     keep(tree, &Proposal { state: State::Undone, ..proposal })
 }
@@ -337,7 +408,11 @@ mod tests {
             place: "no. 34".into(),
             quote: "Edith, dau. of\n[[Vera Holt]]".into(),
             url: "https://example.org/34".into(),
+            file: "scan.jpg".into(),
         };
+        let documents = web::documents_dir(dir).unwrap();
+        fs::create_dir_all(&documents).unwrap();
+        fs::write(documents.join("scan.jpg"), "x").unwrap();
         let proposal = propose(
             dir,
             Proposal {
@@ -351,11 +426,14 @@ mod tests {
         accept(dir, proposal).unwrap();
         let text = fs::read_to_string(dir.join("people/Edith Marsh.md")).unwrap();
         assert!(text.contains("born: 3 MAY 1926\n") && text.contains("birthplace: Hull\n"), "{text}");
-        let line = "## Evidence\n\n- Born: [[Hull register 1926]], no. 34 ([page](<https://example.org/34>)): \
+        let line = "## Evidence\n\n- Born: [[Hull register 1926]], no. 34 ([page](<https://example.org/34>)), [[media/Hull register 1926.jpg|scan]]: \
                     \"Edith, dau. of [Vera Holt]\"\n- Birth place: [[Hull register 1926]]";
         assert!(text.contains(line), "{text}");
         assert!(person(dir, "Edith Marsh").verified);
         assert_eq!(files(dir).len(), before.len() + 1, "one source for both facts");
+        assert_eq!(fs::read_dir(dir.join("media")).unwrap().count(), 1, "one copy for both");
+        let source = fs::read_to_string(dir.join("sources/Hull register 1926.md")).unwrap();
+        assert!(source.contains("file: media/Hull register 1926.jpg\n"), "{source}");
 
         let accepted = list(dir).remove(0);
         assert_eq!(accepted.state, State::Accepted);
@@ -366,7 +444,27 @@ mod tests {
         fs::write(&path, &text).unwrap();
         undo(dir, accepted).unwrap();
         assert_eq!(files(dir), before);
+        assert_eq!(fs::read_dir(dir.join("media")).unwrap().count(), 0);
         assert_eq!(list(dir)[0].state, State::Undone);
+    }
+
+    #[test]
+    fn a_new_resource() {
+        let dir = imported();
+        let dir = dir.path();
+        let resource = NewResource {
+            title: "Graves: Hull".into(),
+            url: "https://example.org/".into(),
+            covers: "graves".into(),
+            login: true,
+        };
+        let proposal = Proposal { resource: Some(resource), reason: "Photos by name.".into(), ..Default::default() };
+        accept(dir, propose(dir, proposal)).unwrap();
+        let made = project::open(dir).unwrap().resources.remove(0);
+        assert_eq!((made.id.as_str(), made.title.as_str(), made.login), ("Graves Hull", "Graves: Hull", true));
+        assert_eq!(project::note(&dir.join("resources/Graves Hull.md")).unwrap(), "Photos by name.");
+        undo(dir, list(dir).remove(0)).unwrap();
+        assert!(project::open(dir).unwrap().resources.is_empty());
     }
 
     #[test]

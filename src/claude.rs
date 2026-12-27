@@ -240,18 +240,19 @@ mod tests {
         assert_eq!(run("echo 'bad option' >&2; exit 1"), [Event::Failed("Claude Code ended early: bad option".into())]);
     }
 
-    /// Lets the real Claude check the invented family: `cargo build && cargo test real -- --ignored --nocapture`
-    #[test]
-    #[ignore = "asks Claude with the account that is signed in"]
-    fn real_claude_checks_a_tree() {
+    /// What the real Claude answers about the invented family
+    fn ask_real_claude(text: &str, resource: Option<&str>) -> Vec<Event> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let dir = tempfile::tempdir().unwrap();
         let (tree, work) = (dir.path().join("Oakley family"), dir.path().join("work"));
         std::fs::create_dir(&tree).unwrap();
         crate::import::import(&tree, &root.join("tests/data/oakley.ged")).unwrap();
+        if let Some(url) = resource {
+            std::fs::create_dir(tree.join("resources")).unwrap();
+            std::fs::write(tree.join("resources/Place.md"), format!("---\nurl: {url}\n---\n")).unwrap();
+        }
         assert_eq!(status(), Status::Ready);
         let this = root.join("target/debug").join(format!("heartwood{}", std::env::consts::EXE_SUFFIX));
-        let text = include_str!("skills/check.md");
         let question = Question { tree: &tree, dir: &work, text, session: None, living: false };
         let (events, mut child) = start(&find().unwrap(), &this, &question).unwrap();
         let events: Vec<Event> = events.iter().collect();
@@ -262,7 +263,25 @@ mod tests {
                 other => println!("\n{other:?}"),
             }
         }
-        assert!(events.contains(&Event::Tool("check_tree".into())));
         assert_eq!(events.last(), Some(&Event::Done));
+        events
+    }
+
+    /// `cargo build && cargo test real -- --ignored --nocapture`
+    #[test]
+    #[ignore = "asks Claude with the account that is signed in"]
+    fn real_claude_checks_a_tree() {
+        let events = ask_real_claude(include_str!("skills/check.md"), None);
+        assert!(events.contains(&Event::Tool("check_tree".into())));
+    }
+
+    #[test]
+    #[ignore = "asks Claude with the account that is signed in, and a website"]
+    fn real_claude_searches() {
+        let text = "Try out the resource \"Place\": find the oldest birth register of the parish of Šilalė there, open one \
+                    page of it, and tell me its address and a line that you can read. If that is not possible, say \
+                    exactly what each address answered. Open at most eight pages.";
+        let events = ask_real_claude(text, Some("https://genmetrika.eu"));
+        assert!(events.contains(&Event::Tool("open_page".into())));
     }
 }

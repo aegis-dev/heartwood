@@ -2,11 +2,12 @@
 
 use crate::dates::{this_year, year_of};
 use crate::kin::Kin;
-use crate::project::{self, PEOPLE, Person, Project, SOURCES, Source};
+use crate::project::{self, PEOPLE, Person, Project, RESOURCES, SOURCES, Source};
 use crate::tree::{display_name, years};
+use crate::web;
 use regex::Regex;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Someone born this long ago is not alive
@@ -226,9 +227,55 @@ impl Reader {
         if lines.is_empty() { "The tree has no sources yet.".into() } else { lines.join("\n") }
     }
 
+    /// Attachments of the sources that may be shown
+    pub fn source_files(&self) -> impl Iterator<Item = &String> {
+        let named = |text: &str| self.without_living(text) != text;
+        let open = self.project.sources.iter().filter(move |s| !named(&s.id) && !named(&s.title));
+        open.filter_map(|s| s.file.as_ref())
+    }
+
+    pub fn resources(&self) -> Result<String, String> {
+        let lines = self.project.resources.iter().map(|r| {
+            let note = project::note(&project::file(&self.project.path, RESOURCES, &r.id)?)?;
+            let url = r.url.as_deref().unwrap_or("no web address");
+            let covers = r.covers.as_deref().unwrap_or("not said what");
+            let login = if r.login || web::by_hand(url) { "\nOnly the user can open it." } else { "" };
+            Ok(format!("{}: {url}\nCovers: {covers}{login}\n{}", r.title, self.without_living(&note)))
+        });
+        let lines = lines.collect::<Result<Vec<_>, String>>()?;
+        if lines.is_empty() {
+            return Ok(
+                "The user has listed no resources yet. Ask for some, or propose some with suggest_resource.".into()
+            );
+        }
+        Ok(lines.join("\n\n"))
+    }
+
+    /// What was found in earlier research, or the titles
+    pub fn notes(&self, title: &str) -> Result<String, String> {
+        let files = std::fs::read_dir(self.project.path.join("research")).into_iter().flatten().flatten();
+        let files = files.map(|file| file.path()).filter(|path| path.extension().is_some_and(|ext| ext == "md"));
+        let name = |path: &PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut files: Vec<PathBuf> = files.collect();
+        files.sort();
+        if title.is_empty() {
+            let titles: Vec<String> = files.iter().map(|path| self.without_living(&name(path))).collect();
+            return Ok(if titles.is_empty() { "There are no notes yet.".into() } else { titles.join("\n") });
+        }
+        let path = files.iter().find(|path| self.without_living(&name(path)) == title);
+        let path = path.ok_or_else(|| format!("There is no note \"{title}\"."))?;
+        Ok(self.without_living(&project::note(path)?))
+    }
+
     pub fn source(&self, name: &str) -> Result<String, String> {
         let s = self.find_source(name).ok_or_else(|| format!("There is no source \"{name}\"."))?;
-        let texts = [("author", &s.author), ("published", &s.published), ("kept at", &s.repository), ("url", &s.url)];
+        let texts = [
+            ("author", &s.author),
+            ("published", &s.published),
+            ("kept at", &s.repository),
+            ("url", &s.url),
+            ("file", &s.file),
+        ];
         let texts = texts.iter().filter_map(|(key, value)| Some(format!("{key}: {}\n", value.as_ref()?)));
         let cited: Vec<String> = s.cited_by.iter().map(|i| self.line(*i)).collect();
         let note = project::note(&project::file(&self.project.path, SOURCES, &s.id)?)?;
