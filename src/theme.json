@@ -1,0 +1,58 @@
+[
+  {
+    "name": "Heartwood Light",
+    "mode": "light",
+    "font.family": "Source Sans 3",
+    "font.size": 16,
+    "colors": {
+      "background": "#fcfcfd",
+      "foreground": "#1d2129",
+      "muted.background": "#e2e5eb",
+      "muted.foreground": "#566070",
+      "border": "#bcc3cf",
+      "primary.background": "#2b55c4",
+      "primary.foreground": "#ffffff",
+      "accent.background": "#dbe4fa",
+      "button.active.background": "#dbe4fa",
+      "accent.foreground": "#1d2129",
+      "link": "#2b55c4",
+      "link.hover": "#2b55c4",
+      "link.active": "#2b55c4",
+      "ring": "#2b55c4",
+      "caret": "#1d2129",
+      "selection.background": "#b9cbf6",
+      "popover.background": "#fcfcfd",
+      "popover.foreground": "#1d2129",
+      "danger.background": "#a32638",
+      "danger.foreground": "#ffffff"
+    }
+  },
+  {
+    "name": "Heartwood Dark",
+    "mode": "dark",
+    "font.family": "Source Sans 3",
+    "font.size": 16,
+    "colors": {
+      "background": "#2a2d34",
+      "foreground": "#e8eaef",
+      "muted.background": "#22242a",
+      "muted.foreground": "#a5abb8",
+      "border": "#464b57",
+      "primary.background": "#8fb0ff",
+      "primary.foreground": "#14203d",
+      "accent.background": "#303c5e",
+      "button.active.background": "#303c5e",
+      "accent.foreground": "#e8eaef",
+      "link": "#8fb0ff",
+      "link.hover": "#8fb0ff",
+      "link.active": "#8fb0ff",
+      "ring": "#8fb0ff",
+      "caret": "#e8eaef",
+      "selection.background": "#445688",
+      "popover.background": "#2a2d34",
+      "popover.foreground": "#e8eaef",
+      "danger.background": "#f2959f",
+      "danger.foreground": "#14203d"
+    }
+  }
+]

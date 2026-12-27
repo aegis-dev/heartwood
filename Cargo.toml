@@ -4,21 +4,23 @@ version = "0.1.0"
 edition = "2024"
 description = "A desktop viewer for family trees kept as Markdown files"
 
-[build-dependencies]
-tauri-build = "2"
-
 [dependencies]
 encoding_rs = "0.8"
-pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+gpui-kit = { version = "1.1", default-features = false, features = ["assets", "component", "gpui-pre", "x11"] }
 regex = "1"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = ["protocol-asset"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
 unicode-normalization = "0.1"
 yaml-rust2 = { version = "0.13", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
+[build-dependencies]
+winresource = "0.1"
+
 [dev-dependencies]
+gpui-kit = { version = "1.1", features = ["test-support"] }
 tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

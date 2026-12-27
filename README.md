@@ -6,16 +6,18 @@ Google Drive or any other storage, and edit with any editor.
 
 ## Run
 
-You need [Rust](https://rustup.rs). Windows 10 and 11 and macOS have everything else; on Linux install
-the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#linux) first.
+You need [Rust](https://rustup.rs). On Windows, its installer also offers the Visual Studio build tools with
+the Windows SDK, which are needed too. On Debian or Ubuntu, first install `libxkbcommon-x11-dev`,
+`libwayland-dev`, `libfontconfig-dev` and a Vulkan driver.
 
 ```sh
 cargo run --release                  # reopens the last folder
 cargo run --release -- path/to/tree  # opens this one
 ```
 
-The program is `target/release/heartwood`. For an installer, `cargo install tauri-cli` and then
-`cargo tauri build`.
+The first build takes some minutes. The program is the single file `target/release/heartwood`, which can be
+copied anywhere: there is nothing to install. It remembers the last folder and the colours in
+`heartwood/settings.txt` in the user's configuration folder (`%APPDATA%` on Windows).
 
 ## Start a tree
 

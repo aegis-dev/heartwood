@@ -1,70 +1,34 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window
 
+mod app;
+mod dates;
 mod describe;
 mod gedcom;
 mod import;
+mod kin;
+mod layout;
+mod note;
 mod project;
+mod theme;
+mod tree;
 
-use project::{Note, Project};
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
-// The commands keep no state: the interface says which folder it is showing.
-// "async" runs them off the main thread, so the window stays responsive.
-
-/// The folder given on the command line, if any
-#[tauri::command]
-fn initial_folder() -> Option<PathBuf> {
-    std::env::args_os().nth(1).and_then(|dir| std::path::absolute(dir).ok())
-}
-
-#[tauri::command(async)]
-fn open_project(app: AppHandle, dir: PathBuf) -> Result<Project, String> {
-    let project = project::open(&dir)?;
-    // lets the interface show pictures from this folder
-    app.asset_protocol_scope().allow_directory(&dir, true).map_err(|e| e.to_string())?;
-    Ok(project)
-}
-
-#[tauri::command(async)]
-fn import_gedcom(dir: PathBuf, file: PathBuf) -> Result<(), String> {
-    import::import(&dir, &file)
-}
-
-#[tauri::command(async)]
-fn read_note(dir: PathBuf, id: Option<String>) -> Result<Note, String> {
-    project::note(&dir, id.as_deref())
-}
-
-#[tauri::command(async)]
-fn save_person(
-    dir: PathBuf,
-    id: String,
-    changes: BTreeMap<String, Option<String>>,
-    body: Option<String>,
-) -> Result<(), String> {
-    project::save(&dir, &id, &changes, body.as_deref())
-}
-
-#[tauri::command(async)]
-fn set_photo(dir: PathBuf, id: String, file: PathBuf) -> Result<(), String> {
-    let photo = import::add_picture(&dir, &id, &file)?;
-    project::save(&dir, &id, &BTreeMap::from([("photo".into(), Some(photo))]), None)
-}
-
+/// The folder to open can be given on the command line. Otherwise it is the last one.
 fn main() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![
-            initial_folder,
-            open_project,
-            import_gedcom,
-            read_note,
-            save_person,
-            set_photo
-        ])
-        .run(tauri::generate_context!())
-        .expect("could not start Heartwood");
+    let folder = std::env::args_os().nth(1).and_then(|dir| std::path::absolute(dir).ok());
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(800.0)), cx))),
+            window_min_size: Some(size(px(720.0), px(420.0))),
+            titlebar: Some(TitlebarOptions { title: Some("Heartwood".into()), ..Default::default() }),
+            app_id: Some("heartwood".into()),
+            ..Default::default()
+        };
+        let window = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::App::new(folder, window, cx)));
+        cx.spawn(async move |_| window.await.map(drop).expect("could not open a window")).detach();
+        cx.activate(true);
+    });
 }

@@ -1,6 +1,7 @@
 //! Turns GEDCOM records into Markdown lists for people to read. Works from the record tree
 //! itself, so a field nobody has thought of still shows up, under its tag name.
 
+use crate::dates;
 use crate::gedcom::{Family, Gedcom, Node, Person, clean};
 use regex::{Captures, Regex};
 use std::collections::HashMap;
@@ -68,17 +69,6 @@ const RELIABILITY: [&str; 4] = ["Unreliable", "Questionable", "Secondary evidenc
 const HIDDEN: [&str; 13] =
     ["RIN", "REFN", "RFN", "AFN", "EXID", "UID", "_UID", "CHAN", "CREA", "_UPD", "SUBM", "ANCI", "DESI"];
 
-static WORDS: Labels = LazyLock::new(|| {
-    table(
-        "ABT: about; EST: about; CAL: about; BET: between; AND: and; FROM: from; TO: to; BEF: before; AFT: after
-        BCE: BC; BC: BC; TSH: Tishrei; CSH: Marcheshvan; KSL: Kislev; TVT: Tevet; SHV: Shevat; ADR: Adar I
-        ADS: Adar; NSN: Nisan; IYR: Iyar; SVN: Sivan; TMZ: Tammuz; AAV: Av; ELL: Elul; VEND: Vendémiaire
-        BRUM: Brumaire; FRIM: Frimaire; NIVO: Nivôse; PLUV: Pluviôse; VENT: Ventôse; GERM: Germinal
-        FLOR: Floréal; PRAI: Prairial; MESS: Messidor; THER: Thermidor; FRUC: Fructidor
-        COMP: jour complémentaire",
-    )
-});
-
 fn sentence(text: &str) -> String {
     let text = text.replace('_', " ").trim().to_lowercase();
     let mut chars = text.chars();
@@ -88,44 +78,6 @@ fn sentence(text: &str) -> String {
 fn label(tag: &str) -> String {
     let known = EVENTS.get(tag).or_else(|| LABELS.get(tag));
     known.map(|l| l.to_string()).unwrap_or_else(|| if tag.starts_with('_') { sentence(tag) } else { tag.into() })
-}
-
-/// "BET 24 JUN 1958 AND ..." -> "between 24 Jun 1958 and ..."
-fn readable_date(date: &str) -> String {
-    static CALENDAR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"@#D([A-Z ]+)@|\b(JULIAN|HEBREW|FRENCH_R)\b").unwrap());
-    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[A-Z]{2,9}\b").unwrap());
-    // leave a phrase in brackets alone
-    let (coded, phrase) = date.split_at(date.find('(').unwrap_or(date.len()));
-    let mut calendar = "";
-    let text = CALENDAR.replace_all(coded, |m: &Captures| {
-        calendar = match m.get(1).or(m.get(2)).unwrap().as_str() {
-            "JULIAN" => "(Julian calendar)",
-            "HEBREW" => "(Hebrew calendar)",
-            name if name.starts_with("FRENCH") => "(French Republican calendar)",
-            _ => calendar,
-        };
-        ""
-    });
-    let text = WORD.replace_all(&text, |m: &Captures| match &m[0] {
-        "INT" | "GREGORIAN" | "UNKNOWN" => String::new(),
-        word => WORDS.get(word).map_or_else(|| sentence(word), |w| w.to_string()),
-    });
-    clean(&format!("{text} {calendar} {phrase}"))
-}
-
-/// For sorting only: the first year in a date
-fn year_of(date: &str) -> Option<i32> {
-    static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d{3,4})\b(?:/\d+)?\s*(B\.?\s?C)?").unwrap());
-    let m = YEAR.captures(date)?;
-    let year: i32 = m[1].parse().ok()?;
-    Some(if m.get(2).is_some() {
-        -year
-    } else if date.contains("HEBREW") {
-        year - 3761
-    } else {
-        year
-    })
 }
 
 /// Some programs (MyHeritage) store texts as HTML
@@ -429,7 +381,7 @@ impl<'a> Describer<'a> {
                 other_parents += &self.undrawn_family(f, p);
             }
         }
-        let when = |n: &Node| n.child("DATE").and_then(|d| year_of(d.value.as_deref()?)).unwrap_or(i32::MAX);
+        let when = |n: &Node| n.child("DATE").and_then(|d| dates::year_of(d.value.as_deref()?)).unwrap_or(i32::MAX);
         timeline.sort_by_key(|(n, _)| when(n));
         let events: String = timeline.iter().map(|(n, partner)| self.event(n, partner, 0)).collect();
 
@@ -504,28 +456,13 @@ fn date_text(n: &Node) -> String {
     let part = |tag| n.child(tag).map(|c| escape(&c.text())).unwrap_or_default();
     let phrase = part("PHRASE");
     let phrase = if phrase.is_empty() { phrase } else { format!("({phrase})") };
-    let date = escape(&readable_date(n.value.as_deref().unwrap_or_default()));
+    let date = escape(&dates::readable(n.value.as_deref().unwrap_or_default()));
     join([join([date, part("TIME")], ", "), phrase], " ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dates_read_well() {
-        for (date, text) in [
-            ("BET 1 JAN 1890 AND 1899", "between 1 Jan 1890 and 1899"),
-            ("@#DJULIAN@ 25 DEC 1899", "25 Dec 1899 (Julian calendar)"),
-            ("HEBREW 2 TVT 5758", "2 Tevet 5758 (Hebrew calendar)"),
-            ("INT 1900 (WWI era)", "1900 (WWI era)"),
-        ] {
-            assert_eq!(readable_date(date), text);
-        }
-        assert_eq!(year_of("44 BCE"), None);
-        assert_eq!(year_of("100 B.C."), Some(-100));
-        assert_eq!(year_of("BET 24 JUN 1958 AND 1960"), Some(1958));
-    }
 
     #[test]
     fn texts_stay_as_written() {

@@ -124,7 +124,7 @@ fn unpack_pictures(
     Ok(())
 }
 
-fn percent_decode(text: &str) -> String {
+pub fn percent_decode(text: &str) -> String {
     static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new("%([0-9a-fA-F]{2})").unwrap());
     let mut out = Vec::new();
     let mut at = 0;
