@@ -1,6 +1,7 @@
 //! Editing the file of a person or a source.
 
 use crate::app::{App, Outcome};
+use crate::gedcom::clean;
 use crate::project::{self, Changes, PEOPLE, Person, SOURCES, Source};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -11,6 +12,7 @@ use gpui_kit::{
     AnyElement, App as Cx, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Window,
     div, prelude::FluentBuilder,
 };
+use std::path::Path;
 
 const SEXES: [(&str, &str); 4] = [("M", "Male"), ("F", "Female"), ("X", "Other"), ("U", "Unknown")];
 
@@ -104,6 +106,31 @@ impl Form {
         }
     }
 
+    /// What another program has written since editing began into properties that were edited here too. It is
+    /// told once: from then on it counts as known, so saving again writes what was typed.
+    fn conflicts(&mut self, path: &Path, now: &Values) -> Result<Vec<String>, String> {
+        let mut conflicts = Vec::new();
+        let labels = self.fields.iter().map(|((_, label), _)| *label).chain(["Sex"]);
+        let before = self.before.fields.iter_mut().map(|(key, value)| (*key, value));
+        let before = before.chain([("sex", &mut self.before.sex)]);
+        let now = now.fields.iter().map(|(_, value)| value).chain([&now.sex]);
+        for ((label, (key, old)), new) in labels.zip(before).zip(now) {
+            if new == old {
+                continue;
+            }
+            let theirs = project::value(path, key)?;
+            // a text box has no line breaks
+            if clean(&theirs) != clean(old) && clean(&theirs) != clean(new) {
+                conflicts.push(match theirs.as_str() {
+                    "" => format!("removed \"{label}\""),
+                    _ => format!("changed \"{label}\" to \"{theirs}\""),
+                });
+                *old = theirs;
+            }
+        }
+        Ok(conflicts)
+    }
+
     pub fn is_new(&self) -> bool {
         self.id.is_none()
     }
@@ -135,7 +162,8 @@ fn changes(before: &Values, now: &Values) -> Changes {
 
 impl App {
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let Some(form) = &self.form else { return Ok(()) };
+        let dir = self.dir();
+        let Some(form) = &mut self.form else { return Ok(()) };
         let now = form.now(cx);
         let id = match &form.id {
             Some(id) => id.clone(),
@@ -144,16 +172,23 @@ impl App {
                 match form.folder {
                     PEOPLE if title.is_empty() => return Err("Give the person a name first.".into()),
                     _ if title.is_empty() => return Err("Give the source a title first.".into()),
-                    _ => project::create(&self.dir(), form.folder, title)?,
+                    _ => project::create(&dir, form.folder, title)?,
                 }
             }
         };
         let body = (now.body != form.before.body).then_some(now.body.as_str());
-        let path = project::file(&self.dir(), form.folder, &id)?;
+        let path = project::file(&dir, form.folder, &id)?;
         if body.is_some() && project::note(&path)? != form.note {
             return Err("Another program has changed these notes since you began. Copy your text, cancel, and \
                         edit them again."
                 .into());
+        }
+        let conflicts = if form.is_new() { Vec::new() } else { form.conflicts(&path, &now)? };
+        if !conflicts.is_empty() {
+            return Err(format!(
+                "Another program has {} since you began. Save again to write yours instead.",
+                conflicts.join(" and ")
+            ));
         }
         project::save(&path, &changes(&form.before, &now), body)?;
         let (new, folder) = (form.is_new(), form.folder);

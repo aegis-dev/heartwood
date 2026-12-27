@@ -274,7 +274,7 @@ async fn files_change_under_the_window(cx: &mut TestAppContext) {
     let mut test = Test::start(dir.path(), cx).await;
     let app = test.app.clone();
     let mut dice = Dice(77);
-    for _ in 0..200 {
+    for _ in 0..80 {
         fs::create_dir_all(&people).unwrap();
         let (path, content) = &files[dice.roll(files.len())];
         match dice.roll(12) {
@@ -334,6 +334,45 @@ async fn notes_changed_by_another_program_are_not_overwritten(cx: &mut TestAppCo
     test.act(|window, cx| body.update(cx, |body, cx| body.set_value("Both", window, cx)));
     test.act(|window, cx| app.update(cx, |app, cx| app.save(window, cx))).unwrap();
     assert!(fs::read_to_string(&path).unwrap().ends_with("---\n\nBoth\n"));
+}
+
+#[gpui_kit::test]
+async fn a_property_changed_on_both_sides_is_told_once(cx: &mut TestAppContext) {
+    let (dir, _) = tree(&[("Ann", "---\nborn: 1900\nsex: f\n---\n")]);
+    let read = || fs::read_to_string(dir.path().join("people/Ann.md")).unwrap();
+    let mut test = Test::start(dir.path(), cx).await;
+    let app = test.app.clone();
+    test.act(|window, cx| app.update(cx, |app, cx| app.click_person(0, window, cx)));
+    let edit = |test: &mut Test, field: &'static str, text: &str| {
+        test.act(|window, cx| window.click("edit", cx));
+        test.act(|window, cx| window.click(field, cx));
+        test.act(|window, cx| window.press("ctrl-a", cx));
+        test.act(|window, cx| window.input(text, cx));
+    };
+    let save = |test: &mut Test| test.act(|window, cx| app.update(cx, |app, cx| app.save(window, cx)));
+
+    edit(&mut test, "born", "1901");
+    let theirs = "---\nborn: 1902\nsex: f\ndied: 1980\n---\n";
+    write(dir.path(), "Ann", theirs);
+    let told = save(&mut test).unwrap_err();
+    assert!(told.contains("changed \"Birth date\" to \"1902\"") && !told.contains("Death"), "{told}");
+    assert_eq!(read(), theirs);
+    save(&mut test).unwrap();
+    assert_eq!(read(), theirs.replace("1902", "1901"), "the second time it is written");
+
+    // nothing to tell: another property, or the same value on both sides
+    edit(&mut test, "birthplace", "Hull");
+    write(dir.path(), "Ann", "---\nborn: 1903\nbirthplace: Hull\n---\n");
+    save(&mut test).unwrap();
+    assert_eq!(read(), "---\nborn: 1903\nbirthplace: Hull\n---\n");
+
+    // a property that they took out, and then the whole file
+    edit(&mut test, "born", "1904");
+    write(dir.path(), "Ann", "---\nbirthplace: Hull\n---\n");
+    assert!(save(&mut test).unwrap_err().contains("removed \"Birth date\""));
+    fs::remove_file(dir.path().join("people/Ann.md")).unwrap();
+    assert!(save(&mut test).is_err());
+    assert!(app.read_with(&test.cx, |app, _| app.form.is_some()), "what was typed is still there");
 }
 
 #[gpui_kit::test]

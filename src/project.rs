@@ -293,14 +293,25 @@ fn path_of(value: &Yaml) -> Option<String> {
     text_of(value).map(|p| p.trim_start_matches("[[").trim_end_matches("]]").to_string())
 }
 
+/// The text of a property as the app shows it
+fn shown(id: &str, yaml: &Yaml, key: &str) -> Option<String> {
+    let text = text_of(&yaml[key]);
+    match key {
+        "name" => Some(name_of(id, &yaml[key])),
+        "title" => text.or_else(|| Some(id.into())),
+        "sex" => text.map(|sex| sex.to_uppercase()),
+        _ => text,
+    }
+}
+
 fn person(id: &str, yaml: &Yaml) -> Person {
-    let field = |key: &str| text_of(&yaml[key]);
+    let field = |key: &str| shown(id, yaml, key);
     let died = field("died");
     Person {
         id: id.to_string(),
-        name: name_of(id, &yaml["name"]),
+        name: field("name").unwrap_or_default(),
         married_name: field("married_name"),
-        sex: field("sex").map(|s| s.to_uppercase()),
+        sex: field("sex"),
         born: field("born"),
         birthplace: field("birthplace"),
         deceased: died.is_some() || field("deceased").as_deref() == Some("true"),
@@ -312,10 +323,10 @@ fn person(id: &str, yaml: &Yaml) -> Person {
 }
 
 fn source(id: &str, yaml: &Yaml) -> Source {
-    let field = |key: &str| text_of(&yaml[key]);
+    let field = |key: &str| shown(id, yaml, key);
     Source {
         id: id.to_string(),
-        title: field("title").unwrap_or_else(|| id.into()),
+        title: field("title").unwrap_or_default(),
         author: field("author"),
         published: field("published"),
         repository: field("repository"),
@@ -549,6 +560,12 @@ pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A property as it is on disk now, empty if it is not there
+pub fn value(path: &Path, key: &str) -> Result<String, String> {
+    let id = path.file_stem().unwrap_or_default().to_string_lossy();
+    Ok(shown(&id, &properties(&normalise(&read(path)?))?, key).unwrap_or_default())
 }
 
 /// The text of a file, without its properties
