@@ -7,6 +7,7 @@ mod broken;
 mod claude;
 mod dates;
 mod describe;
+mod extension;
 mod form;
 mod gedcom;
 mod import;
@@ -21,6 +22,7 @@ mod proposals;
 mod relatives;
 mod research;
 mod settings;
+mod skills;
 mod sources;
 mod theme;
 mod tree;
@@ -52,7 +54,10 @@ fn main() {
     let first = arguments.next();
     if first.as_ref().is_some_and(|first| first == "--mcp") {
         let tree = arguments.next().unwrap_or_default().into();
-        return mcp::serve(tree, arguments.any(|argument| argument == "--living"));
+        let options: Vec<_> = arguments.collect();
+        let has = |name: &str| options.iter().any(|option| option == name);
+        // the extension writes what was chosen behind an equals sign
+        return mcp::serve(tree, has("--living") || has("--living=true"), has("--guide"));
     }
     let folder = first.and_then(|dir| std::path::absolute(dir).ok());
     gpui_kit::application().with_assets(Assets).run(move |cx| {

@@ -102,7 +102,7 @@ fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<E
     let (config, rules) = (question.dir.join("servers.json"), question.dir.join("rules.md"));
     std::fs::create_dir_all(question.dir)
         .and_then(|()| std::fs::write(&config, servers.to_string()))
-        .and_then(|()| std::fs::write(&rules, include_str!("skills/rules.md")))
+        .and_then(|()| std::fs::write(&rules, crate::skills::RULES))
         .map_err(|e| format!("Could not write to {}: {e}", question.dir.display()))?;
     let mut command = command(program);
     command
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     #[ignore = "asks Claude with the account that is signed in"]
     fn real_claude_checks_a_tree() {
-        let events = ask_real_claude(include_str!("skills/check.md"), None);
+        let events = ask_real_claude(&crate::skills::task("check", "").unwrap(), None);
         assert!(events.contains(&Event::Tool("check_tree".into())));
     }
 

@@ -64,6 +64,9 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
 - The chat and the proposals stay on the computer, in `heartwood/trees` in the local application data
   (`%LOCALAPPDATA%` on Windows). Claude's research notes go to `research/` in the tree.
 
+Heartwood can also work inside the Claude desktop app: Preferences, "Claude", saves an extension to install there. Claude
+then proposes changes from there, and you decide about them in Heartwood.
+
 Someone whose facts were checked can be marked as verified and gets a badge in the tree. That needs evidence in the
 file: a heading `## Evidence` and below it at least one link to a source. When a name, a birth or death date or a parent
 changes, the badge goes away.

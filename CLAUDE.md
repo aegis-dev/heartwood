@@ -20,7 +20,8 @@ cargo fmt && cargo clippy
   unlinks and removes people.
 - `src/agent.rs` is the view for Claude. `src/claude.rs` runs the user's own Claude Code, which starts this program again
   with `--mcp` and gets the tools of `src/mcp.rs`. `src/research.rs` is all that Claude may read of a tree, and
-  `src/proposals.rs` keeps, applies and undoes what it proposes. `src/skills/` tells Claude how to work.
+  `src/proposals.rs` keeps, applies and undoes what it proposes. `src/skills.rs` and the texts in `src/skills/` tell Claude how to work.
+- `src/extension.rs` packs this program as an extension for the Claude desktop app, which starts it with `--mcp --guide`.
 - `src/web.rs` fetches pages for Claude and keeps them: only from the sites under resources/, by their robots.txt.
 - `src/settings.rs` keeps the settings and says where local data goes, `src/preferences.rs` is the popup where all of them are changed, by category.
 - `src/kin.rs` (who is related and who is shown), `src/layout.rs` (where) and `src/dates.rs` know nothing of the screen.

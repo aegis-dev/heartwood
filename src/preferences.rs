@@ -2,7 +2,7 @@
 
 use crate::settings::{self, Mode, Settings};
 use crate::theme::{self, THEMES};
-use crate::web;
+use crate::{extension, web};
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::notification::Notification;
@@ -21,12 +21,14 @@ const MODES: [(Mode, &str); 3] = [(Mode::System, "System"), (Mode::Light, "Light
 enum Category {
     Appearance,
     Text,
+    Claude,
     Storage,
 }
 
-const CATEGORIES: [(Category, assets::IconName, &str); 3] = [
+const CATEGORIES: [(Category, assets::IconName, &str); 4] = [
     (Category::Appearance, assets::IconName::Palette, "Appearance"),
     (Category::Text, assets::IconName::CaseSensitive, "Text"),
+    (Category::Claude, assets::IconName::Bot, "Claude"),
     (Category::Storage, assets::IconName::HardDrive, "Storage"),
 ];
 
@@ -214,6 +216,41 @@ impl Preferences {
 }
 
 impl Preferences {
+    fn claude(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let first = "Claude in Heartwood, the third view on the left, uses Claude Code on this computer with your own \
+                     account. There is nothing to set here.";
+        let second = "You can also work with the tree in the Claude desktop app. Save the extension, double-click it, and \
+                      choose the folder of your tree. Then ask Claude there to check the tree or to verify someone. Its \
+                      proposals appear here, in the same view. After an update of Heartwood, save and install it again.";
+        let save = Button::new("save-extension").label("Save the extension…");
+        let save = save.on_click(cx.listener(|_, _, window, cx| {
+            let tree = cx.global::<Settings>().folder.clone();
+            #[allow(deprecated)] // it is right again since Rust 1.85
+            let home = std::env::home_dir().unwrap_or_default();
+            let answer = cx.prompt_for_new_path(&home, Some(extension::FILE));
+            cx.spawn_in(window, async move |_, cx| {
+                let Ok(Ok(Some(path))) = answer.await else { return };
+                let file = path.clone();
+                let saved = cx.background_spawn(async move { extension::save(&file, tree.as_deref()) }).await;
+                cx.update(|window, cx| match saved {
+                    Ok(()) => cx.reveal_path(&path),
+                    Err(e) => window.push_notification(Notification::error(e), cx),
+                })
+                .ok();
+            })
+            .detach();
+        }));
+        div()
+            .v_flex()
+            .items_start()
+            .gap_3()
+            .child(div().text_color(muted).child(first))
+            .child(div().pt_2().font_weight(FontWeight::BOLD).child("In the Claude desktop app"))
+            .child(div().text_color(muted).child(second))
+            .child(save)
+    }
+
     fn storage(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let about = "Pages, pictures and documents that Claude looked at are kept on this computer, so that no website is \
                      asked twice. Clearing them frees the space. Your trees, the scans in them, chats and proposals stay.";
@@ -268,6 +305,7 @@ impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (content, name) = match self.category {
             Category::Appearance => (self.appearance(cx).into_any_element(), "Appearance"),
+            Category::Claude => (self.claude(cx).into_any_element(), "Claude"),
             Category::Storage => (self.storage(cx).into_any_element(), "Storage"),
             Category::Text => (self.text(cx).into_any_element(), "Text"),
         };

@@ -8,7 +8,7 @@ use crate::proposals::{self, Proposal, State};
 use crate::research::{Reader, with_living};
 use crate::settings::local_dir;
 use crate::tree::display_name;
-use crate::{import, web};
+use crate::{import, skills, web};
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -59,9 +59,6 @@ const TASKS: [(Task, &str, &str); 4] = [
         "Reads a photo or a scan of a record, also old handwriting, and proposes what it says.",
     ),
 ];
-
-/// What Claude has to know about the records of the region, for all work with records
-const REGION: &str = include_str!("skills/region.md");
 
 const SETUP: &str = "https://code.claude.com/docs/en/setup";
 
@@ -227,7 +224,7 @@ impl App {
     fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
         let outcome = match task {
             Task::Check => {
-                self.ask_with("Check the tree", &[include_str!("skills/check.md")], cx);
+                self.ask_with("Check the tree", "check", "", cx);
                 Ok(())
             }
             Task::Verify | Task::Relatives => self.start_search(task, window, cx),
@@ -258,11 +255,11 @@ impl App {
             ));
         }
         let (what, skill) = match task {
-            Task::Verify => ("Verify", include_str!("skills/verify.md")),
-            _ => ("Find relatives of", include_str!("skills/relatives.md")),
+            Task::Verify => ("Verify", "verify"),
+            _ => ("Find relatives of", "relatives"),
         };
         let about = format!("The person: [[{}]]", person.id);
-        self.ask_with(&format!("{what} {}", display_name(&person)), &[skill, REGION, &about], cx);
+        self.ask_with(&format!("{what} {}", display_name(&person)), skill, &about, cx);
         Ok(())
     }
 
@@ -275,18 +272,18 @@ impl App {
         let name = project::file_name(&file.file_stem().unwrap_or_default().to_string_lossy());
         let name = import::add_file_as(&web::documents_dir(&self.dir())?, &name, &format!(".{ending}"), file)?;
         let about = format!("The document: {name}");
-        self.ask_with(&format!("Read {name}"), &[include_str!("skills/read.md"), REGION, &about], cx);
+        self.ask_with(&format!("Read {name}"), "read", &about, cx);
         Ok(())
     }
 
     fn suggest_resources(&mut self, cx: &mut Context<Self>) {
         self.agent.needs_resources = false;
-        self.ask_with("Suggest places to search", &[include_str!("skills/suggest.md")], cx);
+        self.ask_with("Suggest places to search", "suggest", "", cx);
     }
 
     /// Asks with everything that Claude has to know for a task. The chat shows only its name.
-    fn ask_with(&mut self, name: &str, skills: &[&str], cx: &mut Context<Self>) {
-        let mut text = skills.join("\n");
+    fn ask_with(&mut self, name: &str, task: &str, about: &str, cx: &mut Context<Self>) {
+        let mut text = skills::task(task, about).expect("the task is known");
         // Claude's tools will say what is wrong with a tree that can't be read
         if let Ok(reader) = Reader::open(&self.dir(), self.agent.chat.living) {
             text += &format!("\n\nThe tree: {}", reader.overview());

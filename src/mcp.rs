@@ -4,7 +4,7 @@
 use crate::proposals::{self, Evidence, FACTS, Fact, NewResource, Proposal, State};
 use crate::research::Reader;
 use crate::web::{self, Part, Shown};
-use crate::{gedcom::clean, project};
+use crate::{gedcom::clean, project, skills};
 use base64::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -16,11 +16,13 @@ pub struct Server {
     tree: PathBuf,
     /// May living people be named?
     living: bool,
+    /// Whether Claude has to be told here how to work. Heartwood itself tells it with each task.
+    guide: bool,
 }
 
 /// Answers until Claude closes the connection
-pub fn serve(tree: PathBuf, living: bool) {
-    let server = Server { tree, living };
+pub fn serve(tree: PathBuf, living: bool, guide: bool) {
+    let server = Server { tree, living, guide };
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
@@ -30,6 +32,25 @@ pub fn serve(tree: PathBuf, living: bool) {
             return;
         }
     }
+}
+
+const START: &str = "\
+- The user works with the tree in the program Heartwood and decides about your proposals there. When they want to check
+  the tree, verify someone, find relatives, read a document or get places to search, call `start_task` first: it says
+  how to do it. A document that is attached to the chat itself is read there and not with `open_document`.";
+
+fn start_task() -> Value {
+    let names: Vec<&str> = skills::TASKS.iter().map(|(name, _, _)| *name).collect();
+    let about: Vec<String> = skills::TASKS.iter().map(|(name, about, _)| format!("{name}: {about}")).collect();
+    json!({
+        "name": "start_task",
+        "description": format!("How to do a task with the tree. Call it before anything else. {}.", about.join(". ")),
+        "inputSchema": {"type": "object", "required": ["task"], "properties": {
+            "task": {"type": "string", "enum": names},
+            "person": {"type": "string", "description": "Whom it is about, for verify and relatives"},
+        }},
+        "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
+    })
 }
 
 fn text<'a>(input: &'a Value, key: &str) -> &'a str {
@@ -162,14 +183,37 @@ impl Server {
             "initialize" => {
                 let asked = text(params, "protocolVersion");
                 let version = VERSIONS.iter().find(|version| **version == asked).unwrap_or(&VERSIONS[0]);
-                json!({
+                let mut hello = json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "heartwood", "version": env!("CARGO_PKG_VERSION")},
-                })
+                });
+                if self.guide {
+                    hello["capabilities"]["prompts"] = json!({});
+                    hello["instructions"] = json!(format!("{}\n{START}", skills::RULES));
+                }
+                hello
             }
             "ping" => json!({}),
-            "tools/list" => json!({"tools": tools()}),
+            "tools/list" => {
+                let mut tools = tools();
+                if let (true, Some(tools)) = (self.guide, tools.as_array_mut()) {
+                    tools.insert(0, start_task());
+                }
+                json!({"tools": tools})
+            }
+            "prompts/list" => {
+                let prompts = skills::TASKS.iter().map(|(name, about, person)| {
+                    let arguments = json!([{"name": "person", "description": "Name of the person", "required": true}]);
+                    let arguments = if *person { arguments } else { json!([]) };
+                    json!({"name": name, "title": about, "description": about, "arguments": arguments})
+                });
+                json!({"prompts": prompts.collect::<Vec<_>>()})
+            }
+            "prompts/get" => match self.task(text(params, "name"), text(&params["arguments"], "person")) {
+                Ok(task) => json!({"messages": [{"role": "user", "content": {"type": "text", "text": task}}]}),
+                Err(e) => return failed(id, -32602, &e),
+            },
             "tools/call" => {
                 let result = self.call(text(params, "name"), &params["arguments"]);
                 let failed = result.is_err();
@@ -230,10 +274,29 @@ impl Server {
             "suggest_resource" => self.keep(&new_resource(reader, input)?),
             "list_proposals" => Ok(self.proposals(reader)),
             "read_notes" => reader.notes(text(input, "title")),
-            "propose" => self.keep(&proposal(reader, input)?),
+            "propose" => self.keep(&proposal(reader, input, self.guide)?),
+            "start_task" => self.task(text(input, "task"), text(input, "person")),
             "write_note" => write_note(&self.tree, text(input, "title"), text(input, "text")),
             _ => Err(format!("There is no tool \"{tool}\".")),
         }
+    }
+
+    /// How to do a task, with what Claude has to know about the tree
+    fn task(&self, name: &str, person: &str) -> Result<String, String> {
+        let about = if person.is_empty() { String::new() } else { format!("The person: {person}") };
+        let known = skills::TASKS.iter().find(|(known, _, _)| *known == name);
+        let (_, _, of_person) = known.ok_or_else(|| format!("There is no task \"{name}\"."))?;
+        if *of_person && person.is_empty() {
+            return Err("Ask the user which person this is about.".into());
+        }
+        let reader = Reader::open(&self.tree, self.living)?;
+        let task = skills::task(name, &about).unwrap_or_default();
+        Ok(format!(
+            "{}\n{task}\n\nThe tree: {}\n\nResources:\n{}",
+            skills::RULES,
+            reader.overview(),
+            reader.resources()?
+        ))
     }
 
     fn keep(&self, proposal: &Proposal) -> Result<String, String> {
@@ -296,8 +359,9 @@ fn new_resource(reader: &Reader, input: &Value) -> Result<Proposal, String> {
     })
 }
 
-/// What the agent proposes, once it holds together
-fn proposal(reader: &Reader, input: &Value) -> Result<Proposal, String> {
+/// What the agent proposes, once it holds together. A new source needs something to look at, unless the user can
+/// have shown it to Claude in another program.
+fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal, String> {
     let person = match text(input, "person") {
         "" => None,
         name => Some(reader.find_open(name)?),
@@ -330,7 +394,7 @@ fn proposal(reader: &Reader, input: &Value) -> Result<Proposal, String> {
         }
         item.source = match reader.find_source(&item.source) {
             Some(source) => source.id.clone(),
-            None if !clean(&item.source).is_empty() && (attached || item.url.starts_with("http")) => {
+            None if !clean(&item.source).is_empty() && (attached || elsewhere || item.url.starts_with("http")) => {
                 clean(&item.source)
             }
             None => {
@@ -404,7 +468,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         import::import(dir.path(), Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
         let tree = dir.path().to_path_buf();
-        (dir, Server { tree, living })
+        (dir, Server { tree, living, guide: false })
     }
 
     fn call(server: &Server, tool: &str, input: Value) -> (String, bool) {
@@ -428,6 +492,27 @@ mod tests {
             let name = tool["name"].as_str().unwrap();
             assert!(!call(&server, name, json!({})).0.starts_with("There is no tool"), "{name}");
         }
+    }
+
+    #[test]
+    fn guides_claude_in_another_program() {
+        let (_dir, server) = server(false);
+        let ask = |server: &Server, method: &str, params: Value| {
+            server.answer(&json!({"id": 1, "method": method, "params": params}).to_string()).unwrap()["result"].clone()
+        };
+        assert!(ask(&server, "initialize", json!({}))["instructions"].is_null());
+        let server = Server { guide: true, ..server };
+        assert!(ask(&server, "initialize", json!({}))["instructions"].as_str().unwrap().contains("start_task"));
+        assert_eq!(ask(&server, "tools/list", json!({}))["tools"][0]["name"], "start_task");
+        let prompts = ask(&server, "prompts/list", json!({}));
+        for prompt in prompts["prompts"].as_array().unwrap() {
+            let params = json!({"name": prompt["name"], "arguments": {"person": "Edith Marsh"}});
+            let got = ask(&server, "prompts/get", params);
+            let text = got["messages"][0]["content"]["text"].as_str().unwrap();
+            assert!(text.contains("Task:") && text.contains("17 people"), "{text}");
+        }
+        assert!(!call(&server, "start_task", json!({"task": "verify"})).1, "about whom?");
+        assert!(call(&server, "start_task", json!({"task": "check"})).1);
     }
 
     /// Rose was born in 1985 and nothing says that she died
