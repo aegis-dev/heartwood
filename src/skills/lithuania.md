@@ -46,10 +46,12 @@ Where to search
 - https://www.metrikai.lt: index of church records by surname and parish, the quickest way to a year. It forbids AI,
   so give the user the finished address: https://metrikai.lt/?F6=Simno+RKB&title=Petrauskas (parish in the
   genitive with RKB, then the surname).
-- https://eais.archyvai.lt: the State Archives, where scans of church books are since 2022. Search by an address such as
-  https://eais.archyvai.lt/repo-ext/search?query=Šilalė&pageSize=20&pageIndex=0 and open the records it lists.
-  https://www.epaveldas.lt has the same books and old newspapers, searched by the town in the genitive. It is slow, so
-  leave it to the user if it does not load. A file is cited as fond/inventory/file, such as LVIA 1332/1/44. Birth
+- https://eais.archyvai.lt: the State Archives, where scans of church books are since 2022. Search with the parish in the
+  genitive and the kind of book: gimimo (births), santuokos (marriages), mirties (deaths), as in
+  https://eais.archyvai.lt/repo-ext/search?query=Šilalės bažnyčios gimimo metrikų knyga&pageSize=20&pageIndex=0. Only the
+  first results matter. "Pasiekiamas internete" means that there are scans, and the page of the record leads to them.
+  https://www.epaveldas.lt has the same books and old newspapers, but is slow, so leave it to the user if it does not
+  load. A file is cited as fond/inventory/file, such as LVIA 1332/1/44. Birth
   records are closed for 100 years, deaths for 30.
 - Nobility: LVIA fonds 391, 708 (inventory 2) and 789. A family of the same name is not a link: prove each generation
   upwards, and expect claims of descent in such files to be coloured.

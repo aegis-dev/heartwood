@@ -102,7 +102,7 @@ fn tools() -> Value {
     let area = json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description":
         "Left, top, right and bottom in percent of the whole picture"});
     let guides: Vec<String> = skills::GUIDES.iter().map(|(name, about, _)| format!("{name}: {about}")).collect();
-    let part = json!({"type": "integer", "minimum": 1, "description": "Which part of a long text, or page of a PDF or DjVu book"});
+    let part = json!({"type": "integer", "minimum": 1, "description": "Which part of a long text, or page of a book"});
     json!([
         tool(
             "find_people",
@@ -145,7 +145,7 @@ fn tools() -> Value {
         ),
         tool(
             "open_page",
-            "Open a web page, a picture or a scanned PDF or DjVu book on the site of a resource. Pages are kept, so opening one \
+            "Open a web page, a picture or a scanned book (PDF, DjVu or an IIIF manifest) on the site of a resource. Pages are kept, so opening one \
             again costs nothing.",
             &["url"],
             json!({"url": {"type": "string"}, "part": part,
@@ -282,7 +282,13 @@ impl Server {
             "open_page" => {
                 let again = input["again"].as_bool().unwrap_or(false);
                 let page = web::open(&self.tree, &reader.project.resources, text(input, "url"), again)?;
-                web::show(&page, part(input))
+                let Some((url, scans)) = web::listed_scan(&page, part(input))? else {
+                    return web::show(&page, part(input));
+                };
+                let scan = web::open(&self.tree, &reader.project.resources, &url, again)?;
+                let about =
+                    format!("Page {} of {scans}. Its own address, for `zoom` and as evidence: {url}", part(input));
+                Ok([vec![Shown::Text(about)], web::show(&scan, 1)?].into_iter().flatten().collect())
             }
             "open_document" => {
                 let path = self.document(&reader, text(input, "name"))?;

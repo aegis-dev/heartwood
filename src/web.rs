@@ -11,6 +11,7 @@ use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader, Limits};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fs;
 use std::io::Cursor;
 use std::net::{IpAddr, ToSocketAddrs};
@@ -339,6 +340,32 @@ pub fn show(page: &Page, part: usize) -> Result<Vec<Shown>, String> {
     }
 }
 
+/// The address of a page in a list of scans, as archives and libraries give it to their viewers (iiif.io), and how many
+/// there are. Versions 2 and 3 name things differently.
+pub fn listed_scan(page: &Page, number: usize) -> Result<Option<(String, usize)>, String> {
+    let list = fs::read(&page.body).ok().filter(|body| body.first() == Some(&b'{'));
+    let Some(list) = list.and_then(|body| serde_json::from_slice::<Value>(&body).ok()) else { return Ok(None) };
+    let old = list["sequences"][0]["canvases"].as_array();
+    let Some(scans) =
+        old.or(list["items"].as_array()).filter(|_| list.to_string().contains("iiif.io/api/presentation"))
+    else {
+        return Ok(None);
+    };
+    let scan = number.checked_sub(1).and_then(|i| scans.get(i));
+    let scan = scan.ok_or_else(|| format!("This book has {} pages.", scans.len()))?;
+    let (picture, size) = match old {
+        Some(_) => (&scan["images"][0]["resource"], "full"),
+        None => (&scan["items"][0]["items"][0]["body"], "max"),
+    };
+    let id = |value: &Value| value["@id"].as_str().or(value["id"].as_str()).map(String::from);
+    let service = if picture["service"].is_array() { &picture["service"][0] } else { &picture["service"] };
+    let whole = id(service).map(|service| format!("{}/full/{size}/0/default.jpg", service.trim_end_matches('/')));
+    let url = whole.or(id(picture)).ok_or("This page of the book has no picture.")?;
+    let url =
+        Url::parse(&page.url).and_then(|base| base.join(&url)).map_err(|_| "The picture has no valid address.")?;
+    Ok(Some((url.to_string(), scans.len())))
+}
+
 /// A picture or a book, whatever its name says
 pub fn show_file(bytes: &[u8], part: usize) -> Result<Vec<Shown>, String> {
     let (mut about, mut picture) = decoded(bytes, part)?;
@@ -534,7 +561,17 @@ fn readable(html: &str, base: Option<&Url>) -> String {
         None => String::new(),
     });
     let text = FRAME.replace_all(&text, |found: &Captures| match full(&first(found)) {
-        Some(url) => format!(" [shown inside the page]({url}) "),
+        Some(url) => {
+            // the viewer of an archive is told where the list of its scans is
+            let list = Url::parse(&url).ok().and_then(|viewer| {
+                let list = viewer.query_pairs().find(|(key, _)| key == "manifest")?.1.into_owned();
+                viewer.join(&list).ok()
+            });
+            match list {
+                Some(list) => format!(" [scanned book, open it with `part` for each page]({list}) "),
+                None => format!(" [shown inside the page]({url}) "),
+            }
+        }
         None => String::new(),
     });
     let text = LINK.replace_all(&text, |found: &Captures| {
@@ -733,6 +770,30 @@ pub mod tests {
             "Births\nJonas P. | [Page 3](https://example.org/s?a=1&b=2) |\n\
              ![picture](https://example.org/book/scan%201.jpg) no Šilalė &unknown;"
         );
+    }
+
+    #[test]
+    fn lists_of_scans() {
+        let html = "<iframe src='/viewer/?manifest=/iiif/5/manifest&amp;lang=lt'></iframe>";
+        let base = Url::parse("https://example.org/view/5").unwrap();
+        assert!(readable(html, Some(&base)).contains("(https://example.org/iiif/5/manifest)"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let scan = |list: &str, number| {
+            let page =
+                Page { url: base.to_string(), kind: String::new(), charset: None, body: dir.path().join("list") };
+            fs::write(&page.body, list).unwrap();
+            listed_scan(&page, number)
+        };
+        let old = r#"{"@context":"http://iiif.io/api/presentation/2/context.json","sequences":[{"canvases":[{},
+            {"images":[{"resource":{"@id":"/2.jpg","service":{"@id":"https://example.org/iiif/a%2F2.jp2"}}}]}]}]}"#;
+        assert_eq!(scan(old, 2), Ok(Some(("https://example.org/iiif/a%2F2.jp2/full/full/0/default.jpg".into(), 2))));
+        assert!(scan(old, 1).is_err() && scan(old, 3).is_err() && scan(old, 0).is_err());
+        let new = r#"{"@context":"http://iiif.io/api/presentation/3/context.json","items":[{"items":[{"items":[
+            {"body":{"id":"/1.jpg"}}]}]}]}"#;
+        assert_eq!(scan(new, 1), Ok(Some(("https://example.org/1.jpg".into(), 1))));
+        assert_eq!(scan(r#"{"items":[1]}"#, 1), Ok(None));
+        assert_eq!(scan("<html>", 1), Ok(None));
     }
 
     /// A white page with a black square at the top left, by the encoder of the same library
