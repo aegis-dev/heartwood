@@ -13,7 +13,6 @@ use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px, uniform_list,
 };
-use std::collections::BTreeMap;
 use std::path::Path;
 
 fn count(number: usize, one: &str, many: &str) -> String {
@@ -39,7 +38,7 @@ impl App {
     fn attach(&mut self, id: &str, file: &Path) -> Outcome {
         let attached = import::add_file(&self.dir(), id, file)?;
         let path = project::file(&self.dir(), SOURCES, id)?;
-        project::save(&path, &BTreeMap::from([("file".into(), Some(attached))]), None)?;
+        project::save(&path, &vec![("file", Some(attached))], None)?;
         self.reload()
     }
 

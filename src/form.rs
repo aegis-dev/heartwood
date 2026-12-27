@@ -1,17 +1,16 @@
 //! Editing the file of a person or a source.
 
 use crate::app::{App, Outcome};
-use crate::project::{self, PEOPLE, Person, SOURCES, Source};
+use crate::project::{self, Changes, PEOPLE, Person, SOURCES, Source};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Selectable, StyledExt, WindowExt};
 use gpui_kit::{
-    AnyElement, App as Cx, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App as Cx, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Window,
+    div, prelude::FluentBuilder,
 };
-use std::collections::BTreeMap;
 
 const SEXES: [(&str, &str); 4] = [("M", "Male"), ("F", "Female"), ("X", "Other"), ("U", "Unknown")];
 
@@ -40,7 +39,7 @@ pub struct Form {
 
 impl Form {
     fn new(folder: &'static str, id: Option<String>, note: &str, window: &mut Window, cx: &mut Cx) -> Self {
-        let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(10, 24).default_value(note.to_string()));
+        let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 24).default_value(note.to_string()));
         let (before, sex) = Default::default();
         Form { folder, id, before, fields: Vec::new(), sex, deceased: false, body }
     }
@@ -66,6 +65,16 @@ impl Form {
             (("deathplace", "Death place"), &p.deathplace),
         ];
         form.with(&fields, window, cx)
+    }
+
+    pub fn new_person(name: &str, window: &mut Window, cx: &mut Cx) -> Self {
+        let mut form = Form::person(&Person::default(), "", window, cx);
+        form.id = None;
+        form.fields[0].1.update(cx, |field, cx| {
+            field.set_value(name.to_string(), window, cx);
+            field.focus(window, cx);
+        });
+        form
     }
 
     /// An empty id makes a new source
@@ -103,21 +112,21 @@ impl Form {
 }
 
 /// Only what was edited, so that changes made to the file by others stay
-fn changes(before: &Values, now: &Values) -> BTreeMap<String, Option<String>> {
-    let mut changes = BTreeMap::new();
+fn changes(before: &Values, now: &Values) -> Changes {
+    let mut changes = Changes::new();
     for ((_, old), (key, new)) in before.fields.iter().zip(&now.fields) {
         // an empty name means "unknown"; without the property the file name would be shown
         let value = Some(new.trim().to_string()).filter(|v| !v.is_empty() || *key == "name");
         if old != new {
-            changes.insert(key.to_string(), value);
+            changes.push((key, value));
         }
     }
     if now.sex != before.sex {
-        changes.insert("sex".into(), Some(now.sex.clone()).filter(|sex| !sex.is_empty()));
+        changes.push(("sex", Some(now.sex.clone()).filter(|sex| !sex.is_empty())));
     }
-    if changes.contains_key("died") || now.deceased != before.deceased {
+    if changes.iter().any(|(key, _)| *key == "died") || now.deceased != before.deceased {
         let dated = now.fields.iter().any(|(key, value)| *key == "died" && !value.trim().is_empty()); // says enough
-        changes.insert("deceased".into(), (now.deceased && !dated).then(|| "true".into()));
+        changes.push(("deceased", (now.deceased && !dated).then(|| "true".into())));
     }
     changes
 }
@@ -130,19 +139,31 @@ impl App {
             Some(id) => id.clone(),
             None => {
                 let title = now.fields[0].1.trim();
-                if title.is_empty() {
-                    return Err("Give the source a title first.".into());
+                match form.folder {
+                    PEOPLE if title.is_empty() => return Err("Give the person a name first.".into()),
+                    _ if title.is_empty() => return Err("Give the source a title first.".into()),
+                    _ => project::create(&self.dir(), form.folder, title)?,
                 }
-                let id = project::create(&self.dir(), form.folder, title)?;
-                self.source = Some(id.clone());
-                id
             }
         };
         let body = (now.body != form.before.body).then_some(now.body.as_str());
         project::save(&project::file(&self.dir(), form.folder, &id)?, &changes(&form.before, &now), body)?;
+        let (new, folder) = (form.is_new(), form.folder);
         self.form = None;
         self.focus.focus(window, cx);
-        self.reload()
+        if new && folder == SOURCES {
+            self.source = Some(id.clone());
+        }
+        self.reload()?;
+        if new && folder == PEOPLE { self.place_person(&id) } else { Ok(()) }
+    }
+
+    fn save_and_tell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let outcome = self.save(window, cx);
+        if outcome.is_ok() {
+            window.push_notification(Notification::success("Saved"), cx);
+        }
+        self.report(outcome, window, cx);
     }
 
     pub fn edit_form(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -170,25 +191,26 @@ impl App {
                 cx.notify();
             }
         }));
-        let save = Button::new("save").primary().label("Save").on_click(cx.listener(|app, _, window, cx| {
-            let outcome = app.save(window, cx);
-            if outcome.is_ok() {
-                window.push_notification(Notification::success("Saved"), cx);
-            }
-            app.report(outcome, window, cx);
-        }));
+        let save = Button::new("save").primary().label("Save");
+        let save = save.on_click(cx.listener(|app, _, window, cx| app.save_and_tell(window, cx)));
         let cancel = Button::new("cancel").label("Cancel").on_click(cx.listener(|app, _, window, cx| {
             app.form = None;
             app.focus.focus(window, cx);
             let outcome = app.reload(); // the files may have changed meanwhile
             app.report(outcome, window, cx);
         }));
+        let remove = (form.folder == PEOPLE && !form.is_new()).then(|| {
+            let remove = Button::new("remove").ghost().label("Remove person").text_color(cx.theme().danger);
+            remove.on_click(cx.listener(|app, _, window, cx| app.ask_to_remove(window, cx)))
+        });
         div()
             .v_flex()
-            .gap_3()
+            .gap_2()
+            // from a text box of one line, or with Ctrl
+            .on_action(cx.listener(|app, _: &Enter, window, cx| app.save_and_tell(window, cx)))
             .children(fields)
             .when(form.folder == PEOPLE, |page| page.child(row("Sex", sexes.into_any_element())).child(deceased))
             .child(row("Notes (Markdown)", Textarea::new(&form.body).aria_label("Notes").into_any_element()))
-            .child(div().h_flex().gap_2().pt_2().child(save).child(cancel))
+            .child(div().h_flex().gap_2().pt_2().child(save).child(cancel).child(div().flex_1()).children(remove))
     }
 }

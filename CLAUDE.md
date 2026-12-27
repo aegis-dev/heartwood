@@ -16,7 +16,8 @@ cargo fmt && cargo clippy
 - `src/gedcom.rs` parses GEDCOM, `src/describe.rs` turns its records into Markdown, `src/import.rs` writes a project.
 - `src/app.rs` is the window: menu, search, the bar that switches views, and what can be done. A new view gets a line in
   `VIEWS` and a file of its own, as `src/tree.rs` (the canvas with its animations) and `src/sources.rs` have.
-- `src/person.rs` is the panel beside the tree, `src/form.rs` edits a person or a source.
+- `src/person.rs` is the panel beside the tree, `src/form.rs` edits a person or a source, `src/relatives.rs` adds, links,
+  unlinks and removes people.
 - `src/settings.rs` keeps the settings, `src/preferences.rs` is the popup where all of them are changed.
 - `src/kin.rs` (who is related and who is shown), `src/layout.rs` (where) and `src/dates.rs` know nothing of the screen.
 - `src/themes.json` has the themes, `src/theme.rs` applies them and mixes the tree's colours from them.

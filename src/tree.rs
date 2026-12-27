@@ -125,6 +125,16 @@ impl Tree {
     pub fn remap(&mut self, moved: impl Fn(usize) -> Option<usize>) {
         self.inspecting = self.inspecting.and_then(&moved);
         self.pinned = self.pinned.iter().filter_map(|p| moved(*p)).collect();
+        self.home = moved(self.home).unwrap_or(0);
+        // what is on the screen now, so that the next step can start from it
+        let all = |people: &[usize]| people.iter().map(|p| moved(*p)).collect::<Option<Vec<_>>>();
+        let layout = std::mem::take(&mut self.layout);
+        self.layout.cards = layout.cards.into_iter().filter_map(|(p, at)| Some((moved(p)?, at))).collect();
+        let link = |((parents, child), points): (LinkKey, _)| {
+            Some(((all(&parents)?, if child.is_some() { Some(moved(child?)?) } else { None }), points))
+        };
+        self.layout.links = layout.links.into_iter().filter_map(link).collect();
+        self.layout.rows = layout.rows;
         self.motion = None;
         self.next = Some(Go::Refresh);
     }

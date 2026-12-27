@@ -3,8 +3,9 @@
 //! ".md", and that is what [[links]] refer to.
 
 use regex::Regex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
@@ -13,6 +14,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 pub const PEOPLE: &str = "people";
 pub const SOURCES: &str = "sources";
 pub const ABOUT: &str = "About.md";
+const TRASH: &str = ".trash";
 pub const IMAGE_TYPES: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
 
 #[derive(Debug, PartialEq)]
@@ -190,6 +192,14 @@ fn links(value: &Yaml) -> Vec<String> {
     }
 }
 
+/// The same as they are written, with the folder and the text to show
+fn written_links(value: &Yaml) -> Vec<String> {
+    match value {
+        Yaml::Array(items) => items.iter().flat_map(written_links).collect(),
+        _ => text_of(value).map(|t| if t.starts_with("[[") { t } else { format!("[[{t}]]") }).into_iter().collect(),
+    }
+}
+
 /// The front matter of a file that is safe to read and to write
 fn properties(text: &str) -> Result<Yaml, String> {
     if text.lines().any(|l| l.starts_with("<<<<<<< ")) {
@@ -251,25 +261,67 @@ pub fn scalar(value: &str) -> String {
     }
 }
 
+/// Where a property is in the front matter. A value can go on over indented lines and list items.
+fn place(front: &str, key: &str) -> Option<Range<usize>> {
+    let mut found: Option<Range<usize>> = None;
+    let mut at = 0;
+    for line in front.split_inclusive('\n') {
+        let end = at + line.len();
+        match &mut found {
+            Some(place) if line.starts_with([' ', '\t', '-']) => place.end = end,
+            Some(_) => break,
+            None if line.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with(':')) => {
+                found = Some(at..end)
+            }
+            None => {}
+        }
+        at = end;
+    }
+    found
+}
+
 /// Replaces, adds or removes one property without touching the others
 fn set(front: &str, key: &str, value: Option<&str>) -> String {
     let new = value.map(|v| format!("{key}: {}\n", scalar(v))).unwrap_or_default();
-    let mut out = String::new();
-    let mut found = false;
-    let mut inside = false; // a value can go on over indented lines and list items
-    for line in front.lines() {
-        inside = inside && line.starts_with([' ', '\t', '-']);
-        if line.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with(':')) {
-            inside = true;
-            found = true;
-            out += &new;
-        }
-        if !inside {
-            out += line;
-            out += "\n";
-        }
+    replace(front, key, &new)
+}
+
+fn replace(front: &str, key: &str, new: &str) -> String {
+    let mut out = front.to_string();
+    out.replace_range(place(front, key).unwrap_or(front.len()..front.len()), new);
+    out
+}
+
+/// Adds one link to a list such as `parents`, or removes it. In a list with a link on each line the
+/// others stay as they are, and any other way to write links becomes such a list.
+fn relink(front: &str, key: &str, id: &str, listed: bool) -> Result<String, String> {
+    let value = &load(front)?[key];
+    let same = |link: &String| self::key(link) == self::key(id);
+    if links(value).iter().any(same) == listed {
+        return Ok(front.to_string());
     }
-    if found { out } else { out + &new }
+    let links_in = |line: &str| load(&format!("k:\n{line}\n")).map(|yaml| links(&yaml["k"])).unwrap_or_default();
+    let known = |line: &&str| {
+        let text = line.trim_start();
+        text.starts_with('#') || text.starts_with("- ") && links_in(line).len() == 1
+    };
+    let old = &front[place(front, key).unwrap_or(0..0)];
+    let (mut head, items) = old.split_once('\n').unwrap_or_default();
+    let mut lines: Vec<String> = items.lines().map(String::from).collect();
+    let empty = head.split_once(':').is_some_and(|(_, rest)| rest.trim().is_empty() || rest.trim().starts_with('#'));
+    let property = format!("{key}:");
+    if !empty || !items.lines().all(|line| known(&line)) {
+        head = &property;
+        lines = written_links(value).iter().map(|link| format!("  - {}", scalar(link))).collect();
+    }
+    if listed {
+        let indent = lines.last().map_or("  ", |line| &line[..line.len() - line.trim_start().len()]);
+        lines.push(format!("{indent}- {}", scalar(&format!("[[{id}]]"))));
+    } else {
+        lines.retain(|line| !links_in(line).iter().any(same));
+    }
+    let new = if lines.is_empty() { String::new() } else { format!("{head}\n{}\n", lines.join("\n")) };
+    Ok(replace(front, key, &new))
 }
 
 /// The file of a person or a source: `folder` is `PEOPLE` or `SOURCES`
@@ -318,27 +370,71 @@ fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))
 }
 
-/// Writes the changed properties, and the text if given, into the file as it is on disk now
-pub fn save(path: &Path, changes: &BTreeMap<String, Option<String>>, body: Option<&str>) -> Result<(), String> {
+/// What a file is to hold after a change to its front matter and text, None if that is what it holds
+fn edited(
+    path: &Path,
+    edit: impl FnOnce(&str, &str) -> Result<(String, String), String>,
+) -> Result<Option<String>, String> {
     let old = read(path)?;
     let text = normalise(&old);
     properties(&text)?; // never write into a file that is not understood
-    let (front, old_body) = split(&text);
-    let mut front = front.to_string();
-    for (key, value) in changes {
-        front = set(&front, key, value.as_deref());
+    let (old_front, old_body) = split(&text);
+    let (front, body) = edit(old_front, old_body)?;
+    if (front.as_str(), body.as_str()) == (old_front, old_body) {
+        return Ok(None);
     }
-    let body = body.map(|b| format!("\n{}\n", normalise(b).trim()));
-    let mut text = format!("---\n{front}---\n{}", body.as_deref().unwrap_or(old_body));
+    let text = format!("---\n{front}---\n{body}");
     properties(&text)?;
-    if old.contains("\r\n") {
-        text = text.replace('\n', "\r\n");
-    }
-    // written next to it and moved, so that a crash or a sync never sees half a file
+    Ok(Some(if old.contains("\r\n") { text.replace('\n', "\r\n") } else { text }))
+}
+
+/// Written next to the file and moved, so that a crash or a sync never sees half a file
+fn write(path: &Path, text: &str) -> Result<(), String> {
     let temporary = path.with_file_name(format!(".{}.tmp", path.file_stem().unwrap_or_default().to_string_lossy()));
     fs::write(&temporary, text)
         .and_then(|()| fs::rename(&temporary, path))
         .map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
+/// Properties with their new values, None to remove one
+pub type Changes = Vec<(&'static str, Option<String>)>;
+
+/// Writes the changed properties, and the text if given, into the file as it is on disk now
+pub fn save(path: &Path, changes: &Changes, body: Option<&str>) -> Result<(), String> {
+    let text = edited(path, |front, old_body| {
+        let front = changes.iter().fold(front.to_string(), |front, (key, value)| set(&front, key, value.as_deref()));
+        let body = body.map(|b| format!("\n{}\n", normalise(b).trim()));
+        Ok((front, body.unwrap_or_else(|| old_body.to_string())))
+    })?;
+    text.map_or(Ok(()), |text| write(path, &text))
+}
+
+/// Lists `other` in the `parents` or `partners` of a person, or no longer
+pub fn link(dir: &Path, id: &str, key: &str, other: &str, listed: bool) -> Result<(), String> {
+    let path = file(dir, PEOPLE, id)?;
+    let text = edited(&path, |front, body| Ok((relink(front, key, other, listed)?, body.to_string())));
+    text.map_err(|e| format!("{id}.md: {e}"))?.map_or(Ok(()), |text| write(&path, &text))
+}
+
+/// Moves someone's file to .trash/, where Obsidian can put them too, and takes them out of the
+/// properties of their relatives. What texts say about them stays.
+pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
+    let own = file(dir, PEOPLE, id)?;
+    let without = |front: &str, body: &str| {
+        let front = relink(front, "parents", id, false)?;
+        Ok((relink(&front, "partners", id, false)?, body.to_string()))
+    };
+    for path in markdown_files(&dir.join(PEOPLE)).iter().filter(|path| **path != own) {
+        // a file that is not understood is left alone
+        if let Ok(Some(text)) = edited(path, without) {
+            write(path, &text)?;
+        }
+    }
+    let trash = dir.join(TRASH);
+    let free = numbered(id).map(|name| trash.join(name + ".md")).find(|path| !path.exists()).unwrap();
+    fs::create_dir_all(&trash)
+        .and_then(|()| fs::rename(&own, free))
+        .map_err(|e| format!("Could not move {}: {e}", own.display()))
 }
 
 /// The text of a file, without its properties
@@ -378,8 +474,8 @@ mod tests {
     fn text(dir: &Path, id: &str) -> String {
         fs::read_to_string(path(dir, id)).unwrap()
     }
-    fn change(key: &str, value: Option<&str>) -> BTreeMap<String, Option<String>> {
-        BTreeMap::from([(key.to_string(), value.map(String::from))])
+    fn change(key: &'static str, value: Option<&str>) -> Changes {
+        vec![(key, value.map(String::from))]
     }
 
     #[test]
@@ -517,6 +613,49 @@ mod tests {
         );
         assert!(save(&path(dir.path(), "Ann"), &change("sex", Some("F")), None).is_err());
         assert_eq!(text(dir.path(), "Ann"), conflict);
+    }
+
+    #[test]
+    fn links_and_unlinks_people() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(PEOPLE)).unwrap();
+        let check = |before: &str, id: &str, listed: bool, after: &str| {
+            fs::write(path(dir.path(), "Ann"), format!("---\n{before}---\nText\n")).unwrap();
+            link(dir.path(), "Ann", "parents", id, listed).unwrap();
+            assert_eq!(text(dir.path(), "Ann"), format!("---\n{after}---\nText\n"));
+        };
+        check("name: Ann\n", "Bob", true, "name: Ann\nparents:\n  - \"[[Bob]]\"\n");
+        check("parents: []\nborn: 1900\n", "Bob", true, "parents:\n  - \"[[Bob]]\"\nborn: 1900\n");
+        // only the line of the link changes
+        let list = "parents: # sure\n- \"[[people/Bob|dad]]\" # him\n# and\nborn: 1900\n";
+        check(list, "bob", true, list);
+        check(list, "Eve", false, list);
+        check(list, "Eve", true, &list.replace("# him\n", "# him\n- \"[[Eve]]\"\n"));
+        check(list, "BOB", false, "# and\nborn: 1900\n");
+        // other ways to write links become a list
+        for before in ["parents: [[Bob]]\n", "parents: Bob\n", "parents: [\"[[Bob]]\"]\n", "parents:\n  [[Bob]]\n"] {
+            check(before, "Eve", true, "parents:\n  - \"[[Bob]]\"\n  - \"[[Eve]]\"\n");
+            check(before, "Bob", false, "");
+        }
+        check("parents: [\"[[Bob|dad]]\", Eve]\n", "Eve", false, "parents:\n  - \"[[Bob|dad]]\"\n");
+    }
+
+    #[test]
+    fn removes_a_person() {
+        let (dir, _) = imported();
+        fs::write(path(dir.path(), "Broken"), "---\nparents: [\n---\n[[Edith Marsh]]").unwrap();
+        fs::write(path(dir.path(), "Plain"), "Just text").unwrap();
+        remove(dir.path(), "Edith Marsh").unwrap();
+        let project = open(dir.path()).unwrap();
+        assert_eq!(project.problems.len(), 1, "{:?}", project.problems);
+        assert_eq!(ids(&project, &person(&project, "Thomas Oakley (1921)").partners), ["Vera Holt"]);
+        assert_eq!(ids(&project, &person(&project, "Thomas Oakley (1958)").parents), ["Thomas Oakley (1921)"]);
+        assert_eq!((text(dir.path(), "Plain").as_str(), project.people.len()), ("Just text", 18));
+        assert!(dir.path().join(".trash/Edith Marsh.md").exists());
+
+        fs::write(path(dir.path(), "Edith Marsh"), "again").unwrap();
+        remove(dir.path(), "Edith Marsh").unwrap();
+        assert!(dir.path().join(".trash/Edith Marsh 2.md").exists());
     }
 
     #[test]

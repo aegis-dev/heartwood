@@ -3,13 +3,14 @@
 use crate::app::{App, Ask, Side};
 use crate::form::Form;
 use crate::project::{self, PEOPLE};
+use crate::relatives::Relation;
 use crate::tree::{display_name, years};
 use crate::{dates, import, note};
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::{TextView, TextViewStyle};
-use gpui_kit::component::{ActiveTheme, IconName, StyledExt};
+use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt};
 use gpui_kit::{
     App as Cx, Context, FontWeight, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels,
     Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder, px,
@@ -20,7 +21,7 @@ pub const PANEL_WIDTH: Pixels = px(400.0);
 
 impl App {
     pub fn side_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let person = self.inspected().filter(|_| self.form.is_none());
+        let person = self.inspected().filter(|_| self.form.is_none() && matches!(self.panel, Side::Person));
         let bar = div()
             .h_flex()
             .justify_end()
@@ -52,7 +53,14 @@ impl App {
                 },
             )));
         let content = if let Some(form) = &self.form {
-            self.edit_form(form, cx).into_any_element()
+            let title = div().text_size(px(22.0)).font_weight(FontWeight::BOLD).child(match &self.panel {
+                _ if !form.is_new() => "Edit person".to_string(),
+                Side::Picker(picker) => format!("New {}", picker.relation.name()),
+                _ => "New person".to_string(),
+            });
+            div().v_flex().gap_4().child(title).child(self.edit_form(form, cx)).into_any_element()
+        } else if let (Side::Picker(picker), Some(p)) = (&self.panel, self.inspected()) {
+            self.picker(picker, p, cx).into_any_element()
         } else if let Some(i) = self.tree.inspecting {
             self.person(i, cx).into_any_element()
         } else if let Side::About(text) = &self.panel {
@@ -67,7 +75,12 @@ impl App {
                 .into_any_element()
         };
         // each person starts at the top
-        let place = SharedString::from(format!("panel {:?} {}", self.tree.inspecting, self.form.is_some()));
+        let place = SharedString::from(format!(
+            "panel {:?} {} {}",
+            self.tree.inspecting,
+            self.form.is_some(),
+            person.is_some()
+        ));
         div().w(PANEL_WIDTH).flex_none().v_flex().border_l_1().border_color(cx.theme().border).child(bar).child(
             div()
                 .flex_1()
@@ -152,25 +165,45 @@ impl App {
 
         let kin = self.tree.kin();
         let groups = [
-            ("Parent", "Parents", kin.parents(i).to_vec()),
-            ("Partner", "Partners", kin.partners(i)),
-            ("Child", "Children", kin.children(i)),
-            ("Sibling", "Siblings", kin.siblings(i)),
+            (Relation::Parent, "Parents", kin.parents(i).to_vec(), kin.parents(i).len() < 2),
+            (Relation::Partner, "Partners", kin.partners(i), true),
+            (Relation::Child, "Children", kin.children(i), true),
+            (Relation::Sibling, "Siblings", kin.siblings(i), !kin.parents(i).is_empty()),
         ];
-        let groups = groups.into_iter().filter(|group| !group.2.is_empty()).map(|(one, many, group)| {
-            let label = if group.len() == 1 { one } else { many };
+        let groups = groups.into_iter().filter(|(_, _, group, open)| *open || !group.is_empty());
+        let groups = groups.map(|(relation, label, group, open)| {
+            let name = relation.name();
+            let add = Button::new(SharedString::from(format!("add {name}"))).ghost().small().icon(IconName::Plus);
+            let add = add.tooltip(format!("Add a {name}")).on_click(cx.listener(move |app, _, window, cx| {
+                app.pick(relation, window, cx);
+            }));
+            let head = div().h_flex().justify_between().h(px(26.0)).child(div().text_color(muted).child(label));
             let rows = group.into_iter().map(|relative| {
                 let p = &self.people()[relative];
-                person_row((label, relative), display_name(p).to_string(), years(p), cx)
-                    .on_click(cx.listener(move |app, _, window, cx| app.click_person(relative, window, cx)))
+                let row = person_row((label, relative), display_name(p).to_string(), years(p), cx)
+                    .flex_1()
+                    .min_w_0()
+                    .on_click(cx.listener(move |app, _, window, cx| app.click_person(relative, window, cx)));
+                let unlink = relation.can_end(kin, i, relative).then(|| {
+                    let button = Button::new(SharedString::from(format!("unlink {name} {relative}")));
+                    let button = button.ghost().small().icon(IconName::Close).text_color(muted);
+                    let button =
+                        button.tooltip(format!("Not a {name}")).on_click(cx.listener(move |app, _, window, cx| {
+                            let outcome = app.unrelate(relation, relative);
+                            app.report(outcome, window, cx);
+                        }));
+                    // seen when it can be used
+                    div().opacity(0.0).group_hover("relative", |style| style.opacity(1.0)).child(button)
+                });
+                div().group("relative").h_flex().child(row).child(div().flex_none().w(px(28.0)).children(unlink))
             });
             // names line up with the text around them
-            div().child(div().text_color(muted).child(label)).child(div().mx(px(-8.0)).children(rows))
+            div().child(head.children(open.then_some(add))).child(div().mx(px(-8.0)).children(rows))
         });
         let groups: Vec<_> = groups.collect();
         div()
             .v_flex()
-            .gap_4()
+            .gap_3()
             .child(top)
             .when(!facts.is_empty(), |page| page.child(div().v_flex().gap_1().children(facts)))
             .children(groups)

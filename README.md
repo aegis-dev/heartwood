@@ -21,11 +21,24 @@ copied anywhere: there is nothing to install. The last folder and what you choos
 
 ## Start a tree
 
-Choose "New project" in the menu, then import a GEDCOM file (`.ged`, or `.gdz` with pictures; versions 5.5 to 7.0).
+Choose "New project" in the menu, then add the first person or import a GEDCOM file (`.ged`, or `.gdz` with pictures; versions 5.5 to 7.0).
 Email addresses, record ids and change dates are left out of the import. Everything else in
 the file ends up in the Markdown.
 
 There is no export back to GEDCOM, so keep the original file.
+
+## Change a tree
+
+Click someone to open them in the panel on the right.
+
+- The "+" beside parents, partners, children and siblings adds one: type a name, then choose someone who is in the
+  tree already or make a new person.
+- The "×" that appears beside a relative ends that relation. Both people stay in the tree. Partners who have a child
+  together stay partners, and siblings follow from their parents.
+- "Edit" changes names, dates and notes. "Remove person", at its bottom, moves the file to `.trash/` in the project and
+  takes the person out of the properties of their relatives. To undo it, move the file back to `people/` and link the
+  relatives again.
+- "New person" in the menu adds someone who is not related to anyone yet.
 
 ## Files
 
@@ -35,6 +48,7 @@ my-family/
   sources/Kaunas 1902.md       one file per source: a register, a book, a letter, a website
   media/Jonas Petraitis.jpg    pictures and documents
   About.md                     everything else that belongs to no one person
+  .trash/                      people who were removed
 ```
 
 A person:
@@ -59,7 +73,7 @@ Anything you like, in Markdown, with links to [[Marija Jonaitė|his wife]].
 
 - Links use the file name, so two people of the same name need different file names.
   Obsidian understands them too, and updates them when you rename a file there.
-- To add a person, add a file. To connect people, list `parents` on the child and `partners` on
+- To add a person by hand, add a file. To connect people, list `parents` on the child and `partners` on
   either partner. Children and siblings follow from that.
 - All properties are optional. The others are `married_name`, `deathplace` and `deceased: true` for
   someone whose date of death is not known. `sex` is `M`, `F`, `X` or `U`.

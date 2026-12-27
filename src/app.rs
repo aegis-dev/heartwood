@@ -5,6 +5,7 @@
 use crate::form::Form;
 use crate::person::{PANEL_WIDTH, person_row};
 use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project, SOURCES};
+use crate::relatives::Picker;
 use crate::settings::{self, Settings};
 use crate::tree::{Go, Tree, display_name, years};
 use crate::{import, preferences, theme};
@@ -12,16 +13,17 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt,
 };
 use gpui_kit::{
-    App as Cx, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
+    AnyElement, App as Cx, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyBinding, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, deferred, div, point, prelude::FluentBuilder,
     px, size,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -29,7 +31,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 const TITLE_HEIGHT: Pixels = px(38.0);
 const ACTIVITY_WIDTH: Pixels = px(46.0);
 
-actions!(heartwood, [NewProject, OpenProject, ImportGedcom, About, OpenPreferences, Find, Exit]);
+actions!(heartwood, [NewProject, OpenProject, NewPerson, ImportGedcom, About, OpenPreferences, Find, Exit]);
 
 pub struct App {
     pub project: Option<Project>,
@@ -60,9 +62,10 @@ const VIEWS: [(View, IconName, &str); 2] =
     [(View::Tree, IconName::Network, "Tree"), (View::Sources, IconName::BookOpen, "Sources")];
 
 /// What the panel beside the tree shows besides the person being inspected
-#[derive(PartialEq)]
 pub enum Side {
     Person,
+    /// Choosing a relative for that person
+    Picker(Picker),
     About(String),
     Problems,
 }
@@ -95,6 +98,7 @@ pub fn install(cx: &mut Cx) {
     cx.bind_keys([
         KeyBinding::new(key!("n"), NewProject, None),
         KeyBinding::new(key!("o"), OpenProject, None),
+        KeyBinding::new(key!("shift-n"), NewPerson, None),
         KeyBinding::new(key!(","), OpenPreferences, None),
         KeyBinding::new(key!("f"), Find, None),
     ]);
@@ -211,6 +215,9 @@ impl App {
                     new.people.iter().enumerate().map(|(i, p)| (p.id.as_str(), i)).collect();
                 self.tree.remap(|i| places.get(old.people[i].id.as_str()).copied());
             }
+            if self.tree.inspecting.is_none() && matches!(self.panel, Side::Picker(_)) {
+                self.panel = Side::Person;
+            }
             self.source.take_if(|id| !new.sources.iter().any(|s| s.id == *id));
             self.project = Some(new);
         }
@@ -227,7 +234,7 @@ impl App {
         project::note(&project::file(&self.dir(), folder, id)?)
     }
 
-    fn select(&mut self, i: usize) -> Outcome {
+    pub fn select(&mut self, i: usize) -> Outcome {
         self.note = self.note_of(PEOPLE, &self.people()[i].id)?;
         self.view = View::Tree;
         self.panel = Side::Person;
@@ -299,7 +306,7 @@ impl App {
         }
         let photo = import::add_file(&self.dir(), id, file)?;
         let path = project::file(&self.dir(), PEOPLE, id)?;
-        project::save(&path, &BTreeMap::from([("photo".into(), Some(photo))]), None)?;
+        project::save(&path, &vec![("photo", Some(photo))], None)?;
         self.reload()
     }
 
@@ -388,18 +395,27 @@ impl App {
         self.show_side(Side::About(about), window, cx);
     }
 
+    /// Someone not related to anyone yet
+    fn new_person(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.is_some() && !self.unsaved(window, cx) {
+            (self.view, self.panel) = (View::Tree, Side::Person);
+            self.form = Some(Form::new_person("", window, cx));
+            cx.notify();
+        }
+    }
+
     /// People, then sources, that have every word that was typed; None if nothing was
     fn matches(&self, cx: &Cx) -> Option<Vec<Match>> {
-        let words: Vec<String> = fold(&self.search.read(cx).value()).split_whitespace().map(String::from).collect();
-        let found = |name: &str, other: &Option<String>| {
-            let text = fold(&format!("{name} {}", other.as_deref().unwrap_or_default()));
-            words.iter().all(|w| text.contains(w))
-        };
-        let project = self.project.as_ref().filter(|_| !words.is_empty())?;
-        let people = project.people.iter().enumerate().filter(|(_, p)| found(&p.name, &p.married_name));
-        let sources = project.sources.iter().enumerate().filter(|(_, s)| found(&s.title, &s.author));
-        let people = people.map(|(i, _)| Match::Person(i)).take(8);
+        let typed = self.search.read(cx).value();
+        let project = self.project.as_ref().filter(|_| !typed.trim().is_empty())?;
+        let sources = project.sources.iter().enumerate().filter(|(_, s)| found(&typed, &s.title, &s.author));
+        let people = self.people_named(&typed).map(Match::Person).take(8);
         Some(people.chain(sources.map(|(i, _)| Match::Source(i)).take(4)).collect())
+    }
+
+    pub fn people_named(&self, typed: &str) -> impl Iterator<Item = usize> {
+        let people = self.people().iter().enumerate();
+        people.filter(move |(_, p)| found(typed, &p.name, &p.married_name)).map(|(i, _)| i)
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -407,6 +423,12 @@ impl App {
         self.focus.focus(window, cx);
         cx.notify();
     }
+}
+
+/// Has a name, or another one, every word that was typed?
+fn found(typed: &str, name: &str, other: &Option<String>) -> bool {
+    let text = fold(&format!("{name} {}", other.as_deref().unwrap_or_default()));
+    fold(typed).split_whitespace().all(|word| text.contains(word))
 }
 
 /// "zurov" finds "Žurov"
@@ -420,7 +442,7 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = match self.view {
             View::Sources if self.project.is_some() => self.sources_view(cx).into_any_element(),
-            _ if self.people().is_empty() => self.start_view(cx).into_any_element(),
+            _ if self.people().is_empty() => self.start_view(cx),
             _ => self.tree_view(window, cx).into_any_element(),
         };
         div()
@@ -432,6 +454,7 @@ impl Render for App {
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| app.key(event, window, cx)))
             .on_action(cx.listener(|app, _: &NewProject, window, cx| app.new_project(window, cx)))
             .on_action(cx.listener(|app, _: &OpenProject, window, cx| app.open_project(window, cx)))
+            .on_action(cx.listener(|app, _: &NewPerson, window, cx| app.new_person(window, cx)))
             .on_action(cx.listener(|app, _: &ImportGedcom, window, cx| app.import_gedcom(window, cx)))
             .on_action(cx.listener(|app, _: &About, window, cx| app.about(window, cx)))
             .on_action(cx.listener(|_, _: &OpenPreferences, window, cx| preferences::open(window, cx)))
@@ -481,6 +504,7 @@ impl App {
                 .menu("Open project…", Box::new(OpenProject))
                 .menu_with_disabled("Import GEDCOM…", Box::new(ImportGedcom), !empty)
                 .separator()
+                .menu_with_disabled("New person…", Box::new(NewPerson), !project)
                 .menu_with_disabled("About this tree", Box::new(About), !project)
                 .menu("Preferences…", Box::new(OpenPreferences))
                 .separator()
@@ -543,7 +567,7 @@ impl App {
     }
 
     fn tree_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let side = self.tree.inspecting.is_some() || self.panel != Side::Person;
+        let side = self.tree.inspecting.is_some() || self.form.is_some() || !matches!(self.panel, Side::Person);
         let origin = point(ACTIVITY_WIDTH, TITLE_HEIGHT);
         let mut room = window.viewport_size();
         room.width -= origin.x + if side { PANEL_WIDTH } else { px(0.0) };
@@ -558,15 +582,21 @@ impl App {
             .children(side.then(|| self.side_panel(cx)))
     }
 
-    fn start_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn start_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(form) = &self.form {
+            let title = div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("First person");
+            let page = div().v_flex().gap_4().w_full().max_w(px(560.0)).mx_auto().px_8().py_6();
+            let page = page.child(title).child(self.edit_form(form, cx));
+            return div().size_full().child(page).overflow_y_scrollbar().into_any_element();
+        }
         let (title, text) = match &self.project {
             Some(project) => (
                 format!("No tree in \"{}\" yet", project.name),
-                "Import a GEDCOM file to fill this folder with one Markdown file per person.",
+                "Add the first person, or import a GEDCOM file. Each person becomes a Markdown file in this folder.",
             ),
             None => (
                 "Open a family tree".into(),
-                "A tree is a folder with one Markdown file per person. Open one, or make a new one and import a GEDCOM file.",
+                "A tree is a folder with one Markdown file per person. Open one, or make a new one.",
             ),
         };
         let open = Button::new("open")
@@ -580,21 +610,27 @@ impl App {
                 .primary()
                 .label("Import GEDCOM")
                 .on_click(cx.listener(|app, _, window, cx| app.import_gedcom(window, cx)));
-            div().child(import).child(open)
+            let first = Button::new("first-person")
+                .large()
+                .label("Add first person")
+                .icon(IconName::Plus)
+                .on_click(cx.listener(|app, _, window, cx| app.new_person(window, cx)));
+            div().child(import).child(first).child(open)
         } else {
             let new = Button::new("new").large().label("New project").icon(IconName::Plus);
             let new = new.on_click(cx.listener(|app, _, window, cx| app.new_project(window, cx)));
             div().child(open.primary()).child(new)
         };
-        div().size_full().flex().items_center().justify_center().child(
+        let page = div().size_full().flex().items_center().justify_center().child(
             div()
-                .w(px(440.0))
+                .w(px(500.0))
                 .v_flex()
                 .gap_3()
                 .child(div().text_size(px(28.0)).font_weight(FontWeight::BOLD).child(title))
                 .child(div().text_color(cx.theme().muted_foreground).child(text))
                 .child(buttons.h_flex().gap_2().pt_2()),
-        )
+        );
+        page.into_any_element()
     }
 
     fn search_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -815,6 +851,78 @@ mod tests {
         assert_eq!(test.inspected().unwrap().id, "Vera Holt");
         test.act(|window, cx| app.update(cx, |app, cx| app.follow("Letters 1944 45", window, cx)));
         assert_eq!(app.read_with(&test.cx, |app, _| app.source.clone()).unwrap(), "Letters 1944 45");
+    }
+
+    #[gpui_kit::test]
+    async fn grow_a_tree_from_nothing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut test = Test::start(dir.path(), cx).await;
+        let app = test.app.clone();
+        let file = |id: &str| fs::read_to_string(dir.path().join(format!("people/{id}.md"))).unwrap();
+        test.act(|window, cx| window.click("first-person", cx));
+        test.act(|window, cx| window.click("save", cx));
+        assert!(app.read_with(&test.cx, |app, _| app.form.is_some()), "a name is needed");
+        test.act(|window, cx| window.click("name", cx));
+        test.act(|window, cx| window.input("Ann Reed", cx));
+        test.act(|window, cx| window.click("save", cx));
+        assert_eq!(file("Ann Reed"), "---\nname: Ann Reed\n---\n");
+        assert_eq!(test.inspected().unwrap().id, "Ann Reed");
+
+        // a new person takes the typed name along
+        for (add, name) in [("add partner", "Bob Reed"), ("add child", "Aaron Reed"), ("add parent", "Zoe Holt")] {
+            test.act(|window, cx| window.click(add, cx));
+            test.act(|window, cx| window.input(name, cx));
+            test.act(|window, cx| window.click("new-relative", cx));
+            test.act(|window, cx| window.press("enter", cx));
+            assert_eq!(test.inspected().unwrap().id, "Ann Reed", "stays with the person");
+            let card = test.card(name);
+            test.act(|window, _| window.find(card));
+        }
+        assert!(file("Ann Reed").contains("partners:\n  - \"[[Bob Reed]]\"\nparents:\n  - \"[[Zoe Holt]]\"\n"));
+        let child = "---\nname: Aaron Reed\nparents:\n  - \"[[Ann Reed]]\"\n  - \"[[Bob Reed]]\"\n---\n";
+        assert_eq!(file("Aaron Reed"), child, "the only partner is the other parent");
+
+        // someone who is in the tree already, but not their own grandparent
+        test.act(|window, cx| window.click("add parent", cx));
+        test.act(|window, cx| window.input("aaron", cx));
+        test.act(|window, cx| window.press("enter", cx));
+        assert_eq!(test.inspected().unwrap().parents.len(), 1);
+        test.act(|window, cx| window.press("escape", cx));
+        assert!(app.read_with(&test.cx, |app, _| matches!(app.panel, Side::Person)));
+
+        // a partner with a common child stays one
+        let place = |test: &mut Test, id| test.card(id).1;
+        let (aaron, bob) = (place(&mut test, "Aaron Reed"), place(&mut test, "Bob Reed"));
+        test.act(|window, cx| window.hover(("Partners", bob), cx));
+        assert!(test.act(|window, _| window.try_find(SharedString::from(format!("unlink partner {bob}")))).is_none());
+        test.act(|window, cx| window.hover(("Children", aaron), cx));
+        test.act(|window, cx| window.click(SharedString::from(format!("unlink child {aaron}")), cx));
+        assert_eq!(file("Aaron Reed"), "---\nname: Aaron Reed\nparents:\n  - \"[[Bob Reed]]\"\n---\n");
+        test.act(|window, cx| window.hover(("Partners", bob), cx));
+        test.act(|window, cx| window.click(SharedString::from(format!("unlink partner {bob}")), cx));
+        assert!(!file("Ann Reed").contains("partners"));
+    }
+
+    #[gpui_kit::test]
+    async fn remove_people(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        import::import(dir.path(), Path::new(FAMILY)).unwrap();
+        let mut test = Test::start(dir.path(), cx).await;
+        let app = test.app.clone();
+        let card = test.card("Edith Marsh");
+        test.act(|window, cx| window.click(card, cx));
+        test.act(|window, cx| window.click("edit", cx));
+        test.act(|window, cx| window.click("remove", cx));
+        assert!(dir.path().join("people/Edith Marsh.md").exists(), "asks first");
+        test.act(|window, cx| window.click("ok", cx));
+        assert!(dir.path().join(".trash/Edith Marsh.md").exists());
+        assert!(test.inspected().is_none());
+
+        // whoever is on the screen, down to the last one
+        while let Some(id) = app.read_with(&test.cx, |app, _| app.people().first().map(|p| p.id.clone())) {
+            test.act(|window, cx| app.update(cx, |app, cx| app.remove(&id, window, cx))).unwrap();
+        }
+        test.act(|window, _| window.find("first-person"));
     }
 
     #[gpui_kit::test]

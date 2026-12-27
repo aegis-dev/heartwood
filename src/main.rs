@@ -12,6 +12,7 @@ mod note;
 mod person;
 mod preferences;
 mod project;
+mod relatives;
 mod settings;
 mod sources;
 mod theme;

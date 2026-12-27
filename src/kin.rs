@@ -81,13 +81,13 @@ impl Kin {
     /// Someone with all their ancestors and descendants
     pub fn line(&self, p: usize) -> BTreeSet<usize> {
         let mut line = reach(p, |q| self.parents(q).to_vec());
-        line.extend(reach(p, |q| self.children(q)));
+        line.extend(self.descendants(p));
         line
     }
 
     pub fn main_line(&self, home: usize) -> BTreeSet<usize> {
         let mut line = self.line(home);
-        for p in reach(home, |q| self.children(q)) {
+        for p in self.descendants(home) {
             line.extend(self.partners(p));
         }
         line
@@ -126,6 +126,10 @@ impl Kin {
         visible
     }
 
+    pub fn descendants(&self, p: usize) -> BTreeSet<usize> {
+        reach(p, |q| self.children(q))
+    }
+
     fn path_to(&self, p: usize, main: &BTreeSet<usize>) -> Vec<usize> {
         let mut came_from = HashMap::from([(p, p)]);
         let mut queue = VecDeque::from([p]);
@@ -144,11 +148,12 @@ impl Kin {
         Vec::new()
     }
 
-    /// The youngest of those without children, where the tree starts
+    /// The youngest of those without children, where the tree starts. Not someone without any relatives.
     pub fn home(&self, people: &[Person]) -> usize {
         let year = |p: usize| people[p].born.as_deref().and_then(year_of).unwrap_or(-9999);
         let childless = (0..people.len()).filter(|p| self.children(*p).is_empty());
-        childless.min_by_key(|p| -year(*p)).unwrap_or(0)
+        let alone = |p: usize| self.born_into[p].is_none() && self.own[p].is_empty();
+        childless.min_by_key(|p| (alone(*p), -year(*p))).unwrap_or(0)
     }
 }
 
@@ -211,6 +216,13 @@ pub mod tests {
         assert_eq!(kin.hidden(AUNT, &open, &main), 2);
         let cousin = kin.visible(&main, &none, Some(COUSIN));
         assert!([AUNT, UNCLE, COUSIN].iter().all(|p| cousin.contains(p)), "with the link to the main line");
+    }
+
+    #[test]
+    fn home_has_relatives() {
+        let mut people = people(&[(&[1], &[]), (&[], &[]), (&[], &[])]);
+        people[2].born = Some("2020".into());
+        assert_eq!(Kin::new(&people, |_| true).home(&people), 0);
     }
 
     #[test]
