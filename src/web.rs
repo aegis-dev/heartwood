@@ -150,7 +150,14 @@ fn request(url: &Url) -> Result<Answer, String> {
         let config = ureq::Agent::config_builder().user_agent(AGENT).max_redirects(0).http_status_as_error(false);
         config.timeout_global(Some(Duration::from_secs(90))).build().into()
     });
-    let failed = |e: ureq::Error| format!("{url} could not be opened: {e}");
+    let failed = |e| match e {
+        ureq::Error::BodyExceedsLimit(_) => format!(
+            "{url} is larger than {}, the most that Heartwood fetches. The user can download it in a browser and attach \
+             the pages that matter.",
+            size_text(LARGEST_FILE)
+        ),
+        e => format!("{url} could not be opened: {e}"),
+    };
     let mut answer = CLIENT.get(url.as_str()).call().map_err(failed)?;
     let location = answer.headers().get("location").and_then(|to| to.to_str().ok()).map(String::from);
     let kind = answer.body().mime_type().unwrap_or("application/octet-stream").to_lowercase();
@@ -159,12 +166,20 @@ fn request(url: &Url) -> Result<Answer, String> {
     Ok(Answer { status: answer.status().as_u16(), kind, charset, location, body })
 }
 
+/// Many scanned books are in this format, which few programs read and this one doesn't
+const DJVU: &str = "This is a DjVu book, which Heartwood cannot show. Look for the same records in another form first. If \
+                    there are none, tell the user the address and the pages that matter. They can open the book in a \
+                    DjVu reader such as SumatraPDF, save those pages as pictures and attach them.";
+
 /// Opens a page, or takes it from what was fetched before
 pub fn open(tree: &Path, resources: &[Resource], url: &str, again: bool) -> Result<Page, String> {
     let first = address(url)?;
     allowed(resources, &first)?;
     if !again && let Some(page) = kept(tree, url) {
         return Ok(page);
+    }
+    if [".djvu", ".djv"].iter().any(|end| first.path().to_lowercase().ends_with(end)) {
+        return Err(DJVU.into());
     }
     let mut at = first.clone();
     for _ in 0..6 {
@@ -301,6 +316,9 @@ pub fn show(page: &Page, part: &Part) -> Result<Vec<Shown>, String> {
 
 /// A picture or a PDF, whatever its name says
 pub fn show_file(bytes: &[u8], part: &Part) -> Result<Vec<Shown>, String> {
+    if bytes.starts_with(b"AT&TFORM") {
+        return Err(DJVU.into());
+    }
     if !bytes.starts_with(b"%PDF") {
         return picture(bytes, part.area);
     }
@@ -543,6 +561,7 @@ pub mod tests {
             ("/robots.txt", "200 OK\r\n".into(), b"User-agent: *\nDisallow: /private\nCrawl-delay: 10".to_vec()),
             ("/", html.clone(), b"<p>\xd0ilal\xeb</p>".to_vec()),
             ("/old", "302 Found\r\nLocation: /#top\r\n".into(), vec![]),
+            ("/large", "200 OK\r\nContent-Type: image/jpeg\r\n".into(), vec![0; LARGEST_FILE as usize + 1]),
             ("/away", "302 Found\r\nLocation: http://example.org/\r\n".into(), vec![]),
         ]);
         let resources = [resource(&site)];
@@ -557,6 +576,9 @@ pub mod tests {
         assert!(open("/away").unwrap_err().contains("not among"));
         assert!(open("/private/1").unwrap_err().contains("asks programs"));
         assert!(open("/none").unwrap_err().contains("404"));
+        assert!(open("/large").unwrap_err().contains("larger than"));
+        assert!(open("/book.DjVu").unwrap_err().contains("DjVu reader"));
+        assert!(!asked.lock().unwrap().iter().any(|path| path.contains("book")), "it is not even fetched");
         assert!(self::open(dir.path(), &resources, "http://example.org/", false).unwrap_err().contains("not among"));
 
         clear(&local_dir(dir.path()).unwrap()).unwrap();
