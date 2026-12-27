@@ -152,7 +152,7 @@ impl Evidence {
             if web { format!(" ([page](<{}>))", self.url) } else { String::new() },
             scan.filter(|_| !photo).map(|path| format!(", [[{path}|scan]]")).unwrap_or_default(),
             Some(plain(&self.quote)).filter(|q| !q.is_empty()).map(|q| format!(": \"{q}\"")).unwrap_or_default(),
-            scan.filter(|_| photo).map(|path| format!("\n\n  ![[{path}]]\n")).unwrap_or_default(),
+            scan.filter(|_| photo).map(|path| format!("\n\n  ![[{path}]]")).unwrap_or_default(),
         ]
         .concat()
     }

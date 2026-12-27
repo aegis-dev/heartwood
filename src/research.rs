@@ -181,7 +181,7 @@ impl Reader {
         let next = self.next(from);
         let lines = next.iter().take(12).map(|(i, above)| {
             let id = &self.people()[*i].id;
-            let above = above.filter(|above| *above > 0).map(|n| format!(", {n} generations up")).unwrap_or_default();
+            let above = above.filter(|above| *above > 0).map(|n| format!(", generation {n} above")).unwrap_or_default();
             let proposed = if proposed.contains(id) { ", has proposals" } else { "" };
             let noted = if notes.contains(&format!("[[{id}]]")) { ", is in the research notes" } else { "" };
             format!("{}{above}{proposed}{noted}", self.line(*i))
