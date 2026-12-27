@@ -42,6 +42,8 @@ pub struct Person {
     pub died: Option<String>,
     pub deathplace: Option<String>,
     pub deceased: bool,
+    /// Checked by someone, with evidence in the file
+    pub verified: bool,
     pub photo: Option<String>,
     /// Places in `Project::people`
     pub parents: Vec<usize>,
@@ -149,9 +151,15 @@ pub fn open(dir: &Path) -> Result<Project, String> {
         problems.push(format!("Their own ancestors, by a mistake in \"parents\": {}", names.join(", ")));
     }
     let places: HashMap<String, usize> = sources.iter().enumerate().map(|(i, s)| (key(&s.id), i)).collect();
-    for (i, (_, _, text)) in person_files.iter().enumerate() {
-        for link in LINK.captures_iter(text) {
-            let cited = places.get(&key(link_target(&link[1]))).map(|place| &mut sources[*place].cited_by);
+    for (i, (id, _, text)) in person_files.iter().enumerate() {
+        let person = &mut people[i];
+        let cites = |link: String| places.contains_key(&key(&link));
+        if person.verified && !linked(evidence(text)).any(cites) {
+            person.verified = false;
+            problems.push(format!("{id}.md: verified, but \"{EVIDENCE}\" links to no source"));
+        }
+        for link in linked(text) {
+            let cited = places.get(&key(&link)).map(|place| &mut sources[*place].cited_by);
             if let Some(cited) = cited.filter(|cited| cited.last() != Some(&i)) {
                 cited.push(i);
             }
@@ -182,6 +190,70 @@ fn loops(people: &[Person]) -> Vec<usize> {
 
 /// [[Name]], with or without a folder in front and a text to show behind it
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]\n]+)\]\]").unwrap());
+
+/// What the links in a text refer to
+fn linked(text: &str) -> impl Iterator<Item = String> {
+    LINK.captures_iter(text).map(|link| link_target(&link[1]).to_string())
+}
+
+/// The heading over what shows that a person's facts are right
+pub const EVIDENCE: &str = "## Evidence";
+
+/// Where the text under that heading is, up to the next one of its size
+fn evidence_place(text: &str) -> Option<Range<usize>> {
+    let mut found: Option<Range<usize>> = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let end = at + line.len();
+        match &mut found {
+            Some(_) if line.starts_with("# ") || line.starts_with("## ") => break,
+            Some(place) => place.end = end,
+            None if line.trim_end() == EVIDENCE => found = Some(end..end),
+            None => {}
+        }
+        at = end;
+    }
+    found
+}
+
+fn evidence(text: &str) -> &str {
+    evidence_place(text).map_or("", |place| &text[place])
+}
+
+/// Has a text what a verified person needs, a source under the heading?
+pub fn has_evidence(text: &str, sources: &[Source]) -> bool {
+    linked(evidence(text)).any(|link| sources.iter().any(|s| key(&s.id) == key(&link)))
+}
+
+/// Adds lines to the evidence in a person's file
+pub fn add_evidence(path: &Path, lines: &[String]) -> Result<(), String> {
+    let text = edited(path, &[], |front, body| {
+        let mut body = body.to_string();
+        let list: String = lines.iter().map(|line| format!("- {line}\n")).collect();
+        match evidence_place(&body) {
+            Some(place) => {
+                let (before, after) = body.split_at(place.start + body[place].trim_end().len());
+                let (before, after) = (before.trim_end(), after.trim_start_matches('\n'));
+                let gap = if before.ends_with(EVIDENCE) { "\n\n" } else { "\n" };
+                let next = if after.is_empty() { "" } else { "\n" };
+                body = format!("{before}{gap}{list}{next}{after}");
+            }
+            None => {
+                let gap = match body.trim() {
+                    "" => {
+                        body.clear();
+                        "\n"
+                    }
+                    _ if body.ends_with('\n') => "\n",
+                    _ => "\n\n",
+                };
+                body = format!("{body}{gap}{EVIDENCE}\n\n{list}");
+            }
+        }
+        Ok((front.to_string(), body))
+    })?;
+    text.map_or(Ok(()), |text| write(path, &text))
+}
 
 /// Front matter and the text below it. Without front matter everything is text.
 fn split(text: &str) -> (&str, &str) {
@@ -229,8 +301,8 @@ fn load(front: &str) -> Result<Yaml, String> {
 }
 
 /// Properties that hold one text each
-const PERSON_TEXTS: [&str; 9] =
-    ["name", "married_name", "sex", "born", "birthplace", "died", "deathplace", "deceased", "photo"];
+const PERSON_TEXTS: [&str; 10] =
+    ["name", "married_name", "sex", "born", "birthplace", "died", "deathplace", "deceased", "verified", "photo"];
 const SOURCE_TEXTS: [&str; 6] = ["title", "author", "published", "repository", "url", "file"];
 
 fn text_of(value: &Yaml) -> Option<String> {
@@ -317,6 +389,7 @@ fn person(id: &str, yaml: &Yaml) -> Person {
         deceased: died.is_some() || field("deceased").as_deref() == Some("true"),
         died,
         deathplace: field("deathplace"),
+        verified: field("verified").is_some_and(|date| date != "false"),
         photo: path_of(&yaml["photo"]),
         ..Default::default()
     }
@@ -411,6 +484,8 @@ fn relink(front: &str, key: &str, id: &str, listed: bool) -> Result<String, Stri
     let new = if lines.is_empty() { String::new() } else { format!("{head}\n{}\n", lines.join("\n")) };
     let front = replace(front, key, &new);
     let done = links(&load(&front)?[key]).iter().any(same) == listed;
+    // what was checked is not what the file says any more
+    let front = if key == "parents" { set(&front, "verified", None) } else { front };
     if done { Ok(front) } else { Err(NOT_UNDERSTOOD.into()) }
 }
 
@@ -506,7 +581,7 @@ fn with_old_lines(old: &str, new: &str) -> String {
 }
 
 /// Written next to the file and moved, so that a crash or a sync never sees half a file
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub fn write(path: &Path, text: &str) -> Result<(), String> {
     let temporary = path.with_file_name(format!(".{}.tmp", path.file_stem().unwrap_or_default().to_string_lossy()));
     fs::write(&temporary, text)
         .and_then(|()| fs::rename(&temporary, path))
@@ -519,6 +594,11 @@ pub type Changes = Vec<(&'static str, Option<String>)>;
 
 /// Writes the changed properties, and the text if given, into the file as it is on disk now
 pub fn save(path: &Path, changes: &Changes, body: Option<&str>) -> Result<(), String> {
+    let mut changes = changes.clone();
+    let has = |keys: &[&str]| changes.iter().any(|(key, _)| keys.contains(key));
+    if has(&["name", "born", "died"]) && !has(&["verified"]) {
+        changes.push(("verified", None)); // what was checked is not what the file says any more
+    }
     let keys: Vec<&str> = changes.iter().map(|(key, _)| *key).collect();
     let text = edited(path, &keys, |front, old_body| {
         let front = changes.iter().fold(front.to_string(), |front, (key, value)| set(&front, key, value.as_deref()));
@@ -535,7 +615,8 @@ pub fn save(path: &Path, changes: &Changes, body: Option<&str>) -> Result<(), St
 /// Lists `other` in the `parents` or `partners` of a person, or no longer
 pub fn link(dir: &Path, id: &str, key: &str, other: &str, listed: bool) -> Result<(), String> {
     let path = file(dir, PEOPLE, id)?;
-    let text = edited(&path, &[key], |front, body| Ok((relink(front, key, other, listed)?, body.to_string())));
+    let text =
+        edited(&path, &[key, "verified"], |front, body| Ok((relink(front, key, other, listed)?, body.to_string())));
     text.map_err(|e| format!("{id}.md: {e}"))?.map_or(Ok(()), |text| write(&path, &text))
 }
 
@@ -555,7 +636,7 @@ pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
         .map_err(|e| format!("Could not move {}: {e}", own.display()))?;
     for path in markdown_files(&dir.join(PEOPLE)) {
         // a file that is not understood is left alone
-        if let Ok(Some(text)) = edited(&path, &["parents", "partners"], without) {
+        if let Ok(Some(text)) = edited(&path, &["parents", "partners", "verified"], without) {
             write(&path, &text)?;
         }
     }
@@ -607,6 +688,35 @@ mod tests {
     }
     fn change(key: &'static str, value: Option<&str>) -> Changes {
         vec![(key, value.map(String::from))]
+    }
+
+    #[test]
+    fn verified_needs_evidence() {
+        let (dir, project) = imported();
+        let dir = dir.path();
+        let (rose, source) = (path(dir, "Rose Oakley"), &project.sources[0].id);
+        let is_verified = || person(&open(dir).unwrap(), "Rose Oakley").verified;
+        save(&rose, &change("verified", Some("2026-12-27")), Some("Text\n\n## Evidence\n\n## More")).unwrap();
+        assert!(!is_verified());
+        assert!(open(dir).unwrap().problems[0].contains("links to no source"));
+        add_evidence(&rose, &[format!("Born: [[{source}]]")]).unwrap();
+        add_evidence(&rose, &["Name: the same".into()]).unwrap();
+        let written = format!("Text\n\n## Evidence\n\n- Born: [[{source}]]\n- Name: the same\n\n## More\n");
+        assert!(text(dir, "Rose Oakley").ends_with(&written), "{}", text(dir, "Rose Oakley"));
+        assert!(is_verified());
+
+        // other facts leave it, and what was checked does not
+        save(&rose, &change("birthplace", Some("Hull")), None).unwrap();
+        assert!(is_verified());
+        save(&rose, &change("born", Some("1986")), None).unwrap();
+        assert!(!is_verified() && !text(dir, "Rose Oakley").contains("verified"));
+        save(&rose, &change("verified", Some("2026-12-27")), None).unwrap();
+        link(dir, "Rose Oakley", "parents", "Martin Oakley", false).unwrap();
+        assert!(!is_verified());
+        let vera = path(dir, "Vera Holt");
+        save(&vera, &vec![], Some("")).unwrap();
+        add_evidence(&vera, &["x".into()]).unwrap();
+        assert!(text(dir, "Vera Holt").ends_with("---\n\n## Evidence\n\n- x\n"));
     }
 
     #[test]

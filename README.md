@@ -40,6 +40,26 @@ Click someone to open them in the panel on the right.
   relatives again.
 - "New person" in the menu adds someone who is not related to anyone yet.
 
+## Work with Claude
+
+The third view on the left lets Claude check the tree. You need [Claude Code](https://code.claude.com/docs/en/setup)
+on the computer, signed in with your own Claude account. Heartwood starts it and never sees the account.
+
+- "Check the tree" looks for impossible dates, people who are in the tree twice and facts without a source. You can
+  also just ask something.
+- Claude changes nothing. It proposes changes, each with its reason and its evidence, and you accept or reject them
+  one by one. An accepted one can be undone as long as nobody has edited the files since.
+- What Claude reads is sent to Anthropic. People who may be alive (no death, and born less than 110 years ago or at an
+  unknown time) are hidden: Claude sees neither their names nor their files. Nicknames of theirs in the notes of
+  others are not recognised. "Include living people" shows them to Claude in that chat.
+- Claude Code gets no other tools here: no shell, no files, no internet.
+- The chat and the proposals stay on the computer, in `heartwood/trees` in the local application data
+  (`%LOCALAPPDATA%` on Windows). Claude's research notes go to `research/` in the tree.
+
+Someone whose facts were checked can be marked as verified and gets a badge in the tree. That needs evidence in the
+file: a heading `## Evidence` and below it at least one link to a source. When a name, a birth or death date or a parent
+changes, the badge goes away.
+
 ## Files
 
 ```
@@ -48,6 +68,7 @@ my-family/
   sources/Kaunas 1902.md       one file per source: a register, a book, a letter, a website
   media/Jonas Petraitis.jpg    pictures and documents
   About.md                     everything else that belongs to no one person
+  research/                    what Claude looked for
   .trash/                      people who were removed
 ```
 
@@ -76,7 +97,7 @@ Anything you like, in Markdown, with links to [[Marija Jonaitė|his wife]].
 - To add a person by hand, add a file. To connect people, list `parents` on the child and `partners` on
   either partner. Children and siblings follow from that.
 - All properties are optional. The others are `married_name`, `deathplace` and `deceased: true` for
-  someone whose date of death is not known. `sex` is `M`, `F`, `X` or `U`.
+  someone whose date of death is not known, and `verified: 2026-12-27` for the day the facts were checked. `sex` is `M`, `F`, `X` or `U`.
 - Dates are best written as in GEDCOM (`4 MAY 1985`, `ABT 1902`, `BET 1890 AND 1899`) or as `1985-05-04`.
 - Your own properties are left alone.
 

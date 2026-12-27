@@ -7,8 +7,9 @@ use crate::layout::{CARD, Layout, LinkKey, layout};
 use crate::project::Person;
 use crate::theme::tree_colors;
 use gpui_kit::TestSupportExt;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, StyledExt};
+use gpui_kit::component::{ActiveTheme, Icon, StyledExt};
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, PathBuilder, PinchEvent, Pixels, Point, Role, ScrollEvent, Size, StatefulInteractiveElement, Styled,
@@ -523,6 +524,11 @@ impl Tree {
                         }
                     }))
             });
+        let verified = (person.verified && scale >= 0.25).then(|| {
+            let icon = Icon::new(IconName::BadgeCheck).size(px(17.0 * scale));
+            let ink = if selected { theme.primary_foreground } else { theme.primary };
+            div().absolute().top(px(6.0 * scale)).left(px(6.0 * scale)).child(icon.text_color(ink))
+        });
         div()
             .absolute()
             .left(px(at.x))
@@ -531,6 +537,7 @@ impl Tree {
             .h(px(CARD.height * scale))
             .opacity(opacity)
             .child(card)
+            .children(verified)
             .children((there && scale >= 0.2).then(|| self.more(i, scale, cx)).flatten())
             .into_any_element()
     }

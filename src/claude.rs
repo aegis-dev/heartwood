@@ -1,0 +1,242 @@
+//! Runs Claude Code, the user's own and signed in by the user, and tells what it writes. Heartwood never sees
+//! the account. Claude gets the tools of `mcp.rs` and no others: no shell, no files, no web.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+
+/// Whether Claude can be asked something
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Status {
+    /// Still being looked up
+    Unknown,
+    Missing,
+    SignedOut,
+    Ready,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    /// The conversation's id, for going on with it
+    Session(String),
+    Text(String),
+    /// The name of a tool that is used
+    Tool(String),
+    Done,
+    Failed(String),
+}
+
+/// Where Claude Code is: on the PATH, or where its installer puts it, which a running desktop may not know yet
+fn find() -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    #[allow(deprecated)] // it is right again since Rust 1.85
+    let home = std::env::home_dir().unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).filter(|dir| dir.is_absolute()).collect();
+    dirs.extend([home.join(".local/bin"), home.join("AppData/Roaming/npm"), "/opt/homebrew/bin".into()]);
+    dirs.push("/usr/local/bin".into());
+    dirs.iter().flat_map(|dir| names.iter().map(move |name| dir.join(name))).find(|path| path.is_file())
+}
+
+/// Windows is told whether a program gets a console window
+fn with_flags(program: &Path, _flags: u32) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, _flags);
+    command
+}
+
+fn command(program: &Path) -> Command {
+    with_flags(program, 0x08000000) // none
+}
+
+pub fn status() -> Status {
+    let Some(program) = find() else { return Status::Missing };
+    let output = command(&program).args(["auth", "status"]).stdin(Stdio::null()).output();
+    let answer: Option<Value> = output.ok().and_then(|output| serde_json::from_slice(&output.stdout).ok());
+    // a version that can't say is asked anyway, and its answer will tell
+    let signed_in = answer.is_none_or(|answer| answer["loggedIn"].as_bool().unwrap_or(true));
+    if signed_in { Status::Ready } else { Status::SignedOut }
+}
+
+/// Opens Claude Code in a window of its own, where the user signs in, in any way it offers
+pub fn sign_in() -> Result<(), String> {
+    let by_hand = "Open a terminal, type claude, and sign in there. Then come back and check again.";
+    let program = find().ok_or(by_hand)?;
+    #[cfg(windows)]
+    if with_flags(&program, 0x10).spawn().is_ok() {
+        return Ok(()); // in a new console
+    }
+    drop(program);
+    Err(by_hand.into())
+}
+
+pub struct Question<'a> {
+    pub tree: &'a Path,
+    /// Where Claude Code is started: an empty folder outside the tree
+    pub dir: &'a Path,
+    pub text: &'a str,
+    /// The conversation to go on with
+    pub session: Option<&'a str>,
+    /// May living people be named?
+    pub living: bool,
+}
+
+/// Asks, and returns the events of the answer with the running program, which can be stopped
+pub fn ask(question: &Question) -> Result<(Receiver<Event>, Child), String> {
+    let program = find().ok_or("Claude Code is not installed.")?;
+    let this = std::env::current_exe().map_err(|e| format!("Could not find Heartwood itself: {e}"))?;
+    start(&program, &this, question)
+}
+
+fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<Event>, Child), String> {
+    let mut args = vec![json!("--mcp"), json!(question.tree)];
+    if question.living {
+        args.push(json!("--living"));
+    }
+    let servers = json!({"mcpServers": {"heartwood": {"type": "stdio", "command": this, "args": args}}});
+    // in files, because Windows limits what can be on a command line
+    let (config, rules) = (question.dir.join("servers.json"), question.dir.join("rules.md"));
+    std::fs::create_dir_all(question.dir)
+        .and_then(|()| std::fs::write(&config, servers.to_string()))
+        .and_then(|()| std::fs::write(&rules, include_str!("skills/rules.md")))
+        .map_err(|e| format!("Could not write to {}: {e}", question.dir.display()))?;
+    let mut command = command(program);
+    command
+        .current_dir(question.dir)
+        .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+        .args(["--include-partial-messages", "--strict-mcp-config", "--disable-slash-commands"])
+        .args(["--tools", "", "--allowedTools", "mcp__heartwood", "--permission-mode", "dontAsk"])
+        .args(["--setting-sources", "", "--mcp-config"])
+        .arg(&config)
+        .arg("--system-prompt-file")
+        .arg(&rules);
+    if let Some(session) = question.session {
+        command.args(["--resume", session]);
+    }
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|e| format!("Could not start Claude Code: {e}"))?;
+    let (mut stdin, stdout, mut stderr) =
+        (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let message = json!({"type": "user", "message": {"role": "user", "content": question.text}});
+    let (send, events) = channel();
+    std::thread::spawn(move || {
+        // it may have ended already, and then its output says why
+        writeln!(stdin, "{message}").ok();
+        drop(stdin);
+        let errors = std::thread::spawn(move || {
+            let mut text = String::new();
+            stderr.read_to_string(&mut text).ok();
+            text
+        });
+        let mut ended = false;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            for event in events_in(&line) {
+                ended |= matches!(event, Event::Done | Event::Failed(_));
+                if send.send(event).is_err() {
+                    return; // stopped
+                }
+            }
+        }
+        if !ended {
+            let errors = errors.join().unwrap_or_default();
+            let last = errors.lines().rfind(|line| !line.trim().is_empty()).unwrap_or("no reason was given");
+            send.send(Event::Failed(format!("Claude Code ended early: {last}"))).ok();
+        }
+    });
+    Ok((events, child))
+}
+
+/// What a line of Claude Code's output says. Lines of other kinds are for other programs.
+fn events_in(line: &str) -> Vec<Event> {
+    let Ok(line) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    match (line["type"].as_str().unwrap_or_default(), line["subtype"].as_str().unwrap_or_default()) {
+        ("system", "init") => {
+            let mut events = vec![Event::Session(text(&line["session_id"]))];
+            let servers = line["mcp_servers"].as_array().into_iter().flatten();
+            if servers.clone().any(|server| server["status"] == "failed") {
+                events.push(Event::Failed("Claude can't reach the tree: Heartwood's tools did not start.".into()));
+            }
+            events
+        }
+        ("stream_event", _) => {
+            let delta = &line["event"]["delta"];
+            if delta["type"] == "text_delta" { vec![Event::Text(text(&delta["text"]))] } else { Vec::new() }
+        }
+        ("assistant", _) => {
+            let blocks = line["message"]["content"].as_array().into_iter().flatten();
+            let tools = blocks.filter(|block| block["type"] == "tool_use");
+            tools.map(|tool| Event::Tool(text(&tool["name"]).trim_start_matches("mcp__heartwood__").into())).collect()
+        }
+        ("result", _) if line["is_error"].as_bool().unwrap_or(false) => {
+            let errors = line["errors"].as_array().into_iter().flatten().map(text).collect::<Vec<_>>().join(" ");
+            let said = Some(text(&line["result"])).filter(|said| !said.is_empty()).unwrap_or(errors);
+            vec![Event::Failed(if said.is_empty() { "Claude Code reported an error.".into() } else { said })]
+        }
+        ("result", _) => vec![Event::Done],
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn understands_the_output() {
+        let failed = |text: &str| vec![Event::Failed(text.into())];
+        for (line, events) in [
+            ("not json", vec![]),
+            (r#"{"type":"system","subtype":"status"}"#, vec![]),
+            (
+                r#"{"type":"system","subtype":"init","session_id":"a","mcp_servers":[{"status":"pending"}]}"#,
+                vec![Event::Session("a".into())],
+            ),
+            (
+                r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Hi"}}}"#,
+                vec![Event::Text("Hi".into())],
+            ),
+            (r#"{"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"Hm"}}}"#, vec![]),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__heartwood__check_tree"}]}}"#,
+                vec![Event::Tool("check_tree".into())],
+            ),
+            (r#"{"type":"result","subtype":"success","is_error":false,"result":"Hi"}"#, vec![Event::Done]),
+            (
+                r#"{"type":"result","subtype":"success","is_error":true,"result":"Not signed in"}"#,
+                failed("Not signed in"),
+            ),
+            (r#"{"type":"result","subtype":"error","is_error":true,"errors":["No session"]}"#, failed("No session")),
+        ] {
+            assert_eq!(events_in(line), events, "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_and_ends() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("claude");
+        let run = |script: &str| {
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let work = dir.path().join("work");
+            let question =
+                Question { tree: Path::new("/a tree"), dir: &work, text: "Hi\nyou", session: Some("7"), living: false };
+            let (events, mut child) = start(&program, Path::new("/app"), &question).unwrap();
+            let events: Vec<Event> = events.iter().collect();
+            child.wait().unwrap();
+            events
+        };
+        let echo = r#"read -r line; case "$line$*" in *'Hi\nyou'*'--resume 7'*) echo '{"type":"result"}';; esac"#;
+        assert_eq!(run(echo), [Event::Done]);
+        let servers = std::fs::read_to_string(dir.path().join("work/servers.json")).unwrap();
+        assert!(servers.contains(r#""args":["--mcp","/a tree"]"#), "{servers}");
+        assert_eq!(run("echo 'bad option' >&2; exit 1"), [Event::Failed("Claude Code ended early: bad option".into())]);
+    }
+}

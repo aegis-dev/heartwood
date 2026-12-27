@@ -2,7 +2,7 @@
 
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -38,11 +38,26 @@ impl Default for Settings {
     }
 }
 
+fn var(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// What this computer keeps about a tree and nobody else needs: chats, proposals, pages that were fetched
+pub fn local_dir(tree: &Path) -> Result<PathBuf, String> {
+    let tree = tree.canonicalize().map_err(|e| format!("{}: {e}", tree.display()))?;
+    if cfg!(test) {
+        return Ok(tree.join(".local"));
+    }
+    let dir = var("LOCALAPPDATA").or_else(|| var("XDG_DATA_HOME")).or_else(|| Some(var("HOME")?.join(".local/share")));
+    let name = tree.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = format!("{name}-{:016x}", crate::research::hash(&tree.to_string_lossy()));
+    Ok(dir.ok_or("There is no folder for the app's data")?.join("heartwood").join("trees").join(name))
+}
+
 fn file() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let dir = var("APPDATA").or_else(|| var("XDG_CONFIG_HOME")).or_else(|| Some(var("HOME")?.join(".config")))?;
     Some(dir.join("heartwood").join("settings.json"))
 }

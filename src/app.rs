@@ -2,6 +2,8 @@
 //! the view. Files are read again whenever the window gets the focus, and nothing is kept that is not
 //! in them.
 
+use crate::agent::Agent;
+use crate::claude::Status;
 use crate::form::Form;
 use crate::person::{PANEL_WIDTH, person_row};
 use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project, SOURCES};
@@ -20,8 +22,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App as Cx, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyBinding, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, actions, deferred, div, point, prelude::FluentBuilder,
-    px, size,
+    StatefulInteractiveElement, Styled, Subscription, Window, actions, assets, deferred, div, point,
+    prelude::FluentBuilder, px, size,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,6 +46,7 @@ pub struct App {
     pub source: Option<String>,
     pub source_note: String,
     pub form: Option<Form>,
+    pub agent: Agent,
     search: Entity<InputState>,
     /// The match that Enter opens
     active: usize,
@@ -56,10 +59,14 @@ pub struct App {
 pub enum View {
     Tree,
     Sources,
+    Agent,
 }
 
-const VIEWS: [(View, IconName, &str); 2] =
-    [(View::Tree, IconName::Network, "Tree"), (View::Sources, IconName::BookOpen, "Sources")];
+const VIEWS: [(View, assets::IconName, &str); 3] = [
+    (View::Tree, assets::IconName::Network, "Tree"),
+    (View::Sources, assets::IconName::BookOpen, "Sources"),
+    (View::Agent, assets::IconName::Bot, "Claude"),
+];
 
 /// What the panel beside the tree shows besides the person being inspected
 pub enum Side {
@@ -146,6 +153,7 @@ impl App {
             source: None,
             source_note: String::new(),
             form: None,
+            agent: Agent::new(window, cx),
             search,
             active: 0,
             focus: cx.focus_handle(),
@@ -175,6 +183,7 @@ impl App {
         let placeholder = format!("Search {}", project.name);
         self.search.update(cx, |search, cx| search.set_placeholder(placeholder, window, cx));
         self.project = Some(project);
+        self.agent.open(dir);
         self.tree = Tree::default();
         self.tree.next = Some(Go::Open);
         self.view = View::Tree;
@@ -206,6 +215,7 @@ impl App {
     pub fn reload(&mut self) -> Outcome {
         let Some(old) = &self.project else { return Ok(()) };
         let new = project::open(&old.path)?;
+        self.agent.read_proposals(&new.path);
         if new != *old {
             if old.people.is_empty() || new.people.is_empty() {
                 self.tree = Tree::default();
@@ -278,6 +288,9 @@ impl App {
         if !self.unsaved(window, cx) {
             (self.view, self.form) = (view, None);
             self.focus.focus(window, cx);
+            if view == View::Agent && self.agent.status != Status::Ready {
+                self.look_for_claude(cx);
+            }
             cx.notify();
         }
     }
@@ -426,13 +439,13 @@ impl App {
 }
 
 /// Has a name, or another one, every word that was typed?
-fn found(typed: &str, name: &str, other: &Option<String>) -> bool {
+pub fn found(typed: &str, name: &str, other: &Option<String>) -> bool {
     let text = fold(&format!("{name} {}", other.as_deref().unwrap_or_default()));
     fold(typed).split_whitespace().all(|word| text.contains(word))
 }
 
 /// "zurov" finds "Žurov"
-fn fold(text: &str) -> String {
+pub fn fold(text: &str) -> String {
     text.nfd().filter(|c| !is_combining_mark(*c)).collect::<String>().to_lowercase()
 }
 
@@ -442,6 +455,7 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = match self.view {
             View::Sources if self.project.is_some() => self.sources_view(cx).into_any_element(),
+            View::Agent if !self.people().is_empty() => self.agent_view(cx).into_any_element(),
             _ if self.people().is_empty() => self.start_view(cx),
             _ => self.tree_view(window, cx).into_any_element(),
         };

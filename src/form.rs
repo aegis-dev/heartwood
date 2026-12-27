@@ -1,8 +1,9 @@
 //! Editing the file of a person or a source.
 
 use crate::app::{App, Outcome};
+use crate::dates::today;
 use crate::gedcom::clean;
-use crate::project::{self, Changes, PEOPLE, Person, SOURCES, Source};
+use crate::project::{self, Changes, EVIDENCE, PEOPLE, Person, SOURCES, Source};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Input, InputState, Textarea, TextareaState};
@@ -24,6 +25,7 @@ struct Values {
     fields: Vec<(&'static str, String)>,
     sex: String,
     deceased: bool,
+    verified: bool,
     body: String,
 }
 
@@ -38,6 +40,7 @@ pub struct Form {
     fields: Vec<(Field, Entity<InputState>)>,
     sex: String,
     deceased: bool,
+    verified: bool,
     pub body: Entity<TextareaState>,
 }
 
@@ -45,7 +48,17 @@ impl Form {
     fn new(folder: &'static str, id: Option<String>, note: &str, window: &mut Window, cx: &mut Cx) -> Self {
         let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 24).default_value(note.to_string()));
         let (before, sex) = Default::default();
-        Form { folder, id, before, note: note.to_string(), fields: Vec::new(), sex, deceased: false, body }
+        Form {
+            folder,
+            id,
+            before,
+            note: note.to_string(),
+            fields: Vec::new(),
+            sex,
+            deceased: false,
+            verified: false,
+            body,
+        }
     }
 
     fn with(mut self, fields: &[(Field, &Option<String>)], window: &mut Window, cx: &mut Cx) -> Self {
@@ -59,7 +72,8 @@ impl Form {
 
     pub fn person(p: &Person, note: &str, window: &mut Window, cx: &mut Cx) -> Self {
         let mut form = Form::new(PEOPLE, Some(p.id.clone()), note, window, cx);
-        (form.sex, form.deceased) = (p.sex.clone().unwrap_or_default(), p.deceased);
+        form.sex = p.sex.clone().unwrap_or_default();
+        (form.deceased, form.verified) = (p.deceased, p.verified);
         let fields = [
             (("name", "Name"), &Some(p.name.clone())),
             (("married_name", "Married name"), &p.married_name),
@@ -102,6 +116,7 @@ impl Form {
             fields: self.fields.iter().map(value).collect(),
             sex: self.sex.clone(),
             deceased: self.deceased,
+            verified: self.verified,
             body: self.body.read(cx).value().to_string(),
         }
     }
@@ -157,6 +172,9 @@ fn changes(before: &Values, now: &Values) -> Changes {
         let dated = now.fields.iter().any(|(key, value)| *key == "died" && !value.trim().is_empty()); // says enough
         changes.push(("deceased", (now.deceased && !dated).then(|| "true".into())));
     }
+    if now.verified != before.verified {
+        changes.push(("verified", now.verified.then(today)));
+    }
     changes
 }
 
@@ -165,6 +183,13 @@ impl App {
         let dir = self.dir();
         let Some(form) = &mut self.form else { return Ok(()) };
         let now = form.now(cx);
+        let sources = self.project.as_ref().map_or(&[][..], |project| &project.sources);
+        if now.verified && !form.before.verified && !project::has_evidence(&now.body, sources) {
+            return Err(format!(
+                "A verified person needs evidence. Put a line \"{EVIDENCE}\" in the notes and under it a link to a \
+                 source, such as [[Name of the source]]."
+            ));
+        }
         let id = match &form.id {
             Some(id) => id.clone(),
             None => {
@@ -202,9 +227,13 @@ impl App {
     }
 
     fn save_and_tell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_verified = self.inspected().is_some_and(|p| p.verified);
+        let kept = self.form.as_ref().is_some_and(|form| form.verified);
         let outcome = self.save(window, cx);
         if outcome.is_ok() {
-            window.push_notification(Notification::success("Saved"), cx);
+            let unverified = was_verified && kept && self.inspected().is_some_and(|p| !p.verified);
+            let text = if unverified { "Saved. No longer verified, as a name or date changed." } else { "Saved" };
+            window.push_notification(Notification::success(text), cx);
         }
         self.report(outcome, window, cx);
     }
@@ -234,6 +263,13 @@ impl App {
                 cx.notify();
             }
         }));
+        let verified = Checkbox::new("verified").label("Verified").checked(form.verified);
+        let verified = verified.on_click(cx.listener(|app, checked, _, cx| {
+            if let Some(form) = &mut app.form {
+                form.verified = *checked;
+                cx.notify();
+            }
+        }));
         let save = Button::new("save").primary().label("Save");
         let save = save.on_click(cx.listener(|app, _, window, cx| app.save_and_tell(window, cx)));
         let cancel = Button::new("cancel").label("Cancel").on_click(cx.listener(|app, _, window, cx| {
@@ -252,7 +288,9 @@ impl App {
             // from a text box of one line, or with Ctrl
             .on_action(cx.listener(|app, _: &Enter, window, cx| app.save_and_tell(window, cx)))
             .children(fields)
-            .when(form.folder == PEOPLE, |page| page.child(row("Sex", sexes.into_any_element())).child(deceased))
+            .when(form.folder == PEOPLE, |page| {
+                page.child(row("Sex", sexes.into_any_element())).child(deceased).child(verified)
+            })
             .child(row("Notes (Markdown)", Textarea::new(&form.body).aria_label("Notes").into_any_element()))
             .child(div().h_flex().gap_2().pt_2().child(save).child(cancel).child(div().flex_1()).children(remove))
     }

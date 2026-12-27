@@ -2,6 +2,37 @@
 
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// "2027-01-05"
+pub fn today() -> String {
+    let days = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() / 86400);
+    let (year, month, day) = date_of(days as i64);
+    format!("{year}-{month:02}-{day:02}")
+}
+
+pub fn this_year() -> i32 {
+    today()[..4].parse().unwrap()
+}
+
+/// Days since 1970 to a date, by Howard Hinnant's algorithm: years begin in March, so that leap days come last
+fn date_of(days: i64) -> (i64, i64, i64) {
+    let days = days + 719468;
+    let era = days.div_euclid(146097);
+    let day = days.rem_euclid(146097);
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let january = i64::from(month >= 10);
+    (year + era * 400 + january, month + 3 - 12 * january, day - (153 * month + 2) / 5 + 1)
+}
+
+#[test]
+fn days_are_dates() {
+    assert_eq!(date_of(0), (1970, 1, 1));
+    assert_eq!(date_of(11016), (2000, 2, 29));
+    assert_eq!(date_of(20814), (2026, 12, 27));
+}
 
 /// Year in our calendar, negative for BC. Hebrew and French years are converted roughly.
 pub fn year_of(date: &str) -> Option<i32> {

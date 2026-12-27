@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window
 
+mod agent;
 mod app;
 #[cfg(test)]
 mod broken;
+mod claude;
 mod dates;
 mod describe;
 mod form;
@@ -10,23 +12,49 @@ mod gedcom;
 mod import;
 mod kin;
 mod layout;
+mod mcp;
 mod note;
 mod person;
 mod preferences;
 mod project;
+mod proposals;
 mod relatives;
+mod research;
 mod settings;
 mod sources;
 mod theme;
 mod tree;
 
+use gpui_kit::assets::{self, icon_assets};
 use gpui_kit::component::TitleBar;
-use gpui_kit::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext, AssetSource, Bounds, SharedString, WindowBounds, WindowOptions, px, size};
+use std::borrow::Cow;
 
-/// The folder to open can be given on the command line. Otherwise it is the last one.
+icon_assets!(MoreIcons, [BadgeCheck]);
+
+/// The icons of the controls, and one that they lack
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        MoreIcons.load(path).and_then(|found| found.map_or_else(|| assets::Assets.load(path), |icon| Ok(Some(icon))))
+    }
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        assets::Assets.list(path)
+    }
+}
+
+/// The folder to open can be given on the command line. Otherwise it is the last one. With `--mcp` there is no
+/// window: Claude starts the program like that to work with the tree.
 fn main() {
-    let folder = std::env::args_os().nth(1).and_then(|dir| std::path::absolute(dir).ok());
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    let mut arguments = std::env::args_os().skip(1);
+    let first = arguments.next();
+    if first.as_ref().is_some_and(|first| first == "--mcp") {
+        let tree = arguments.next().unwrap_or_default().into();
+        return mcp::serve(tree, arguments.any(|argument| argument == "--living"));
+    }
+    let folder = first.and_then(|dir| std::path::absolute(dir).ok());
+    gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
         app::install(cx);
         let options = WindowOptions {

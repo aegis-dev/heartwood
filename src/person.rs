@@ -10,10 +10,10 @@ use gpui_kit::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::{TextView, TextViewStyle};
-use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt};
 use gpui_kit::{
     App as Cx, Context, FontWeight, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels,
-    Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder, px,
+    Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, assets, div, img, prelude::FluentBuilder, px,
 };
 use std::path::PathBuf;
 
@@ -148,6 +148,10 @@ impl App {
                         .font_weight(FontWeight::BOLD)
                         .child(display_name(p).to_string()),
                 )
+                .children(p.verified.then(|| {
+                    let icon = Icon::new(assets::IconName::BadgeCheck).text_color(theme.primary);
+                    div().id("is-verified").test_support().h_flex().gap_1().child(icon).child("Verified")
+                }))
                 .child(change),
         );
 

@@ -1,0 +1,336 @@
+//! What the agent gets to see of a tree: living people without their names, and what looks wrong.
+
+use crate::dates::{this_year, year_of};
+use crate::kin::Kin;
+use crate::project::{self, PEOPLE, Person, Project, SOURCES, Source};
+use crate::tree::{display_name, years};
+use regex::Regex;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::LazyLock;
+
+/// Someone born this long ago is not alive
+const LONGEST_LIFE: i32 = 110;
+/// Nobody becomes a parent before
+const YOUNGEST_PARENT: i32 = 13;
+
+pub struct Reader {
+    pub project: Project,
+    kin: Kin,
+    /// Who is not to be named
+    hidden: Vec<bool>,
+}
+
+/// Without a death, everyone may be alive who is not too old for it, by their own birth or that of a descendant
+fn living(people: &[Person], this_year: i32) -> Vec<bool> {
+    let year = |date: &Option<String>| date.as_deref().and_then(year_of);
+    // the latest year in which someone can have been born
+    let mut latest: Vec<i32> = people.iter().map(|p| year(&p.born).unwrap_or(i32::MAX)).collect();
+    // each round goes up one generation, and a loop of ancestors must end too
+    for _ in 0..people.len() {
+        let mut changed = false;
+        for (i, p) in people.iter().enumerate() {
+            let limit = latest[i].saturating_sub(YOUNGEST_PARENT);
+            if latest[i] == i32::MAX || limit < this_year - 40 * LONGEST_LIFE {
+                continue;
+            }
+            for &parent in p.parents.iter().filter(|q| people[**q].born.is_none()) {
+                if limit < latest[parent] {
+                    (latest[parent], changed) = (limit, true);
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    people.iter().zip(latest).map(|(p, born)| !p.deceased && born > this_year - LONGEST_LIFE).collect()
+}
+
+/// A living person's name for the agent
+fn token(id: &str) -> String {
+    format!("living-{:08x}", hash(id) as u32)
+}
+
+/// The agent's text for the user, who may see everyone
+pub fn with_living(text: &str, people: &[Person]) -> String {
+    if !text.contains("living-") {
+        return text.into();
+    }
+    people.iter().fold(text.to_string(), |text, p| {
+        let token = token(&p.id);
+        text.replace(&format!("[[{token}]]"), &token).replace(&token, &format!("[[{}]]", p.id))
+    })
+}
+
+/// The same in every run (FNV-1a)
+pub fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf29ce484222325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3))
+}
+
+static LIVING_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[\[[^\[\]\n]*\(living person\)[^\[\]\n]*\]\]").unwrap());
+
+impl Reader {
+    pub fn open(dir: &Path, show_living: bool) -> Result<Self, String> {
+        let project = project::open(dir)?;
+        let kin = Kin::new(&project.people, |_| true);
+        let mut hidden = living(&project.people, this_year());
+        if show_living {
+            hidden.fill(false);
+        }
+        Ok(Reader { project, kin, hidden })
+    }
+
+    fn people(&self) -> &[Person] {
+        &self.project.people
+    }
+
+    /// What the agent calls someone
+    pub fn refer(&self, i: usize) -> String {
+        let id = &self.people()[i].id;
+        if self.hidden[i] { token(id) } else { id.clone() }
+    }
+
+    /// What the agent calls a source: its title may name someone
+    fn refer_source(&self, id: &str) -> String {
+        if self.without_living(id) == id { id.into() } else { format!("source-{:08x}", hash(id) as u32) }
+    }
+
+    pub fn find_source(&self, name: &str) -> Option<&Source> {
+        let wanted = project::key(project::link_target(name));
+        self.project.sources.iter().find(|s| project::key(&self.refer_source(&s.id)) == wanted)
+    }
+
+    /// Someone by what the agent calls them
+    pub fn find(&self, name: &str) -> Result<usize, String> {
+        let wanted = project::key(project::link_target(name));
+        let found = (0..self.people().len()).find(|i| project::key(&self.refer(*i)) == wanted);
+        found.ok_or_else(|| format!("There is nobody called \"{name}\". Use find_people to get the exact id."))
+    }
+
+    /// Someone who may be written about
+    pub fn find_open(&self, name: &str) -> Result<&Person, String> {
+        let i = self.find(name)?;
+        if self.hidden[i] {
+            return Err(
+                "This person may be alive and is hidden. The user can include living people in Heartwood.".into()
+            );
+        }
+        Ok(&self.people()[i])
+    }
+
+    /// Text without the names of living people
+    fn without_living(&self, text: &str) -> String {
+        let hidden = self.people().iter().zip(&self.hidden).filter(|(_, hidden)| **hidden);
+        let mut names: Vec<&str> = hidden.flat_map(|(p, _)| [p.id.as_str(), p.name.as_str()]).collect();
+        names.retain(|name| name.chars().count() > 3 && text.contains(name));
+        names.sort_by_key(|name| std::cmp::Reverse(name.len())); // "Ann Reed 2" before "Ann Reed"
+        let text = names.iter().fold(text.to_string(), |text, name| text.replace(name, "(living person)"));
+        // [[Ann Reed|our Annie]]
+        LIVING_LINK.replace_all(&text, "(living person)").into_owned()
+    }
+
+    fn line(&self, i: usize) -> String {
+        let p = &self.people()[i];
+        if self.hidden[i] {
+            return self.refer(i);
+        }
+        let name =
+            if project::key(&p.id) == project::key(&p.name) { String::new() } else { format!(", {}", display_name(p)) };
+        let years = Some(years(p)).filter(|y| !y.is_empty()).map(|y| format!(" ({y})")).unwrap_or_default();
+        format!("[[{}]]{name}{years}{}", p.id, if p.verified { ", verified" } else { "" })
+    }
+
+    pub fn overview(&self) -> String {
+        let (people, sources) = (self.people(), &self.project.sources);
+        let count = |test: fn(&Person) -> bool| people.iter().filter(|p| test(p)).count();
+        format!(
+            "{}: {} people, {} of them verified, {} hidden because they may be alive. {} sources.\n\
+             Without a birth date: {}. Without parents: {}.",
+            self.project.name,
+            people.len(),
+            count(|p| p.verified),
+            self.hidden.iter().filter(|h| **h).count(),
+            sources.len(),
+            count(|p| p.born.is_none()),
+            count(|p| p.parents.is_empty()),
+        )
+    }
+
+    pub fn find_people(&self, typed: &str) -> String {
+        let found = (0..self.people().len()).filter(|i| {
+            let p = &self.people()[*i];
+            if self.hidden[*i] { typed.trim().is_empty() } else { crate::app::found(typed, &p.name, &p.married_name) }
+        });
+        let found: Vec<usize> = found.collect();
+        let lines: Vec<String> = found.iter().take(100).map(|i| self.line(*i)).collect();
+        match found.len() {
+            0 => "Nobody has these words in their name.".into(),
+            n if n > 100 => format!("{}\n… and {} more. Search for a part of a name.", lines.join("\n"), n - 100),
+            _ => lines.join("\n"),
+        }
+    }
+
+    pub fn person(&self, name: &str) -> Result<String, String> {
+        let i = self.find(name)?;
+        let relatives = |label: &str, group: &[usize]| {
+            let group: Vec<String> = group.iter().map(|q| self.line(*q)).collect();
+            (!group.is_empty()).then(|| format!("{label}: {}", group.join("; ")))
+        };
+        let kin = &self.kin;
+        let family = [
+            relatives("parents", kin.parents(i)),
+            relatives("partners", &kin.partners(i)),
+            relatives("children", &kin.children(i)),
+            relatives("siblings", &kin.siblings(i)),
+        ];
+        let family = family.into_iter().flatten().collect::<Vec<_>>().join("\n");
+        if self.hidden[i] {
+            return Ok(format!("{}: may be alive, so names and dates are hidden.\n{family}", self.refer(i)));
+        }
+        let p = &self.people()[i];
+        let mut text = format!("id: {}\nname: {}\n", p.id, display_name(p));
+        let facts = [
+            ("married_name", &p.married_name),
+            ("sex", &p.sex),
+            ("born", &p.born),
+            ("birthplace", &p.birthplace),
+            ("died", &p.died),
+            ("deathplace", &p.deathplace),
+        ];
+        for (key, value) in facts {
+            if let Some(value) = value {
+                text += &format!("{key}: {value}\n");
+            }
+        }
+        if p.deceased && p.died.is_none() {
+            text += "deceased: true\n";
+        }
+        text += if p.verified { "verified: yes\n" } else { "verified: no\n" };
+        let note = project::note(&project::file(&self.project.path, PEOPLE, &p.id)?)?;
+        Ok(format!("{text}{family}\n\nNotes in the file:\n{}", self.without_living(&note)))
+    }
+
+    pub fn sources(&self) -> String {
+        let lines = self.project.sources.iter().map(|s| {
+            let url = s.url.as_ref().map(|url| format!(", {url}")).unwrap_or_default();
+            format!(
+                "[[{}]], {}{url}, cited by {}",
+                self.refer_source(&s.id),
+                self.without_living(&s.title),
+                s.cited_by.len()
+            )
+        });
+        let lines: Vec<String> = lines.collect();
+        if lines.is_empty() { "The tree has no sources yet.".into() } else { lines.join("\n") }
+    }
+
+    pub fn source(&self, name: &str) -> Result<String, String> {
+        let s = self.find_source(name).ok_or_else(|| format!("There is no source \"{name}\"."))?;
+        let texts = [("author", &s.author), ("published", &s.published), ("kept at", &s.repository), ("url", &s.url)];
+        let texts = texts.iter().filter_map(|(key, value)| Some(format!("{key}: {}\n", value.as_ref()?)));
+        let cited: Vec<String> = s.cited_by.iter().map(|i| self.line(*i)).collect();
+        let note = project::note(&project::file(&self.project.path, SOURCES, &s.id)?)?;
+        let text = format!("title: {}\n{}cited by: {}\n\n{note}", s.title, texts.collect::<String>(), cited.join("; "));
+        Ok(self.without_living(&text))
+    }
+
+    /// What can't be right, or hardly
+    pub fn check(&self) -> String {
+        let people = self.people();
+        let year = |date: &Option<String>| date.as_deref().and_then(year_of);
+        let named = |i: usize| self.refer(i);
+        let (mut wrong, mut unlikely) = (Vec::new(), Vec::new());
+        for (i, p) in people.iter().enumerate().filter(|(i, _)| !self.hidden[*i]) {
+            let (born, died) = (year(&p.born), year(&p.died));
+            if let (Some(born), Some(died)) = (born, died) {
+                if died < born {
+                    wrong.push(format!("{}: died {died}, before the birth in {born}", named(i)));
+                } else if died - born > LONGEST_LIFE {
+                    unlikely.push(format!("{}: would have lived {} years", named(i), died - born));
+                }
+            }
+            for &parent in p.parents.iter().filter(|q| !self.hidden[**q]) {
+                let q = &people[parent];
+                let Some(born) = born else { continue };
+                let mother = q.sex.as_deref() == Some("F");
+                if let Some(age) = year(&q.born).map(|parent| born - parent) {
+                    if age < YOUNGEST_PARENT {
+                        wrong.push(format!("{}: born when {} was {age}", named(i), named(parent)));
+                    } else if age > if mother { 50 } else { 75 } {
+                        unlikely.push(format!("{}: born when {} was {age}", named(i), named(parent)));
+                    }
+                }
+                // a father can die before the birth
+                if let Some(died) = year(&q.died).filter(|died| born > died + i32::from(!mother)) {
+                    wrong.push(format!("{}: born {born}, after {} died in {died}", named(i), named(parent)));
+                }
+            }
+        }
+
+        let mut same: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, p) in people.iter().enumerate().filter(|(i, p)| !self.hidden[*i] && p.name.contains(' ')) {
+            same.entry(crate::app::fold(&p.name)).or_default().push(i);
+        }
+        let mut twice = Vec::new();
+        for group in same.values() {
+            for (at, &a) in group.iter().enumerate() {
+                for &b in &group[at + 1..] {
+                    let near = |a: Option<i32>, b: Option<i32>| a.zip(b).is_none_or(|(a, b)| (a - b).abs() <= 2);
+                    let (p, q) = (&people[a], &people[b]);
+                    if near(year(&p.born), year(&q.born)) && near(year(&p.died), year(&q.died)) {
+                        twice.push(format!("{} and {}", self.line(a), self.line(b)));
+                    }
+                }
+            }
+        }
+        twice.sort();
+
+        let mut cited = vec![false; people.len()];
+        self.project.sources.iter().flat_map(|s| &s.cited_by).for_each(|i| cited[*i] = true);
+        let bare: Vec<String> = (0..people.len()).filter(|i| !cited[*i] && !self.hidden[*i]).map(named).collect();
+        let files: Vec<String> = self.project.problems.iter().map(|text| self.without_living(text)).collect();
+        let part = |title: &str, lines: &[String], most: usize| {
+            let more = lines.len().saturating_sub(most);
+            let list: String = lines.iter().take(most).map(|line| format!("- {line}\n")).collect();
+            let more = if more > 0 { format!("- and {more} more\n") } else { String::new() };
+            format!("{title}: {}\n{list}{more}\n", lines.len())
+        };
+        [
+            part("Impossible", &wrong, 100),
+            part("Unlikely", &unlikely, 60),
+            part("Perhaps in the tree twice", &twice, 60),
+            part("Files that need attention", &files, 40),
+            part("People without a source", &bare, 20),
+        ]
+        .concat()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn born(year: Option<&str>, parents: &[usize]) -> Person {
+        Person { born: year.map(String::from), parents: parents.to_vec(), ..Default::default() }
+    }
+
+    #[test]
+    fn who_may_be_alive() {
+        let dead = Person { deceased: true, ..born(Some("1990"), &[]) };
+        let people = [
+            born(Some("1990"), &[3]),
+            dead,
+            born(Some("1900"), &[]),
+            born(None, &[4]), // could be 60
+            born(None, &[]),
+            born(Some("1925"), &[6]),
+            born(None, &[7]), // born in 1912 at the latest, so 114 or more
+            born(None, &[6]), // a loop
+            born(None, &[]),
+        ];
+        let alive = living(&people, 2026);
+        assert_eq!(alive, [true, false, false, true, true, true, false, false, true]);
+    }
+}
