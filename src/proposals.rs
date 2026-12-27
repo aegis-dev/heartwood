@@ -42,7 +42,7 @@ pub struct Proposal {
     /// The id of someone in the tree, or empty for someone new
     pub person: String,
     pub facts: Vec<Fact>,
-    /// Ids of people to link
+    /// Ids of people to link, or "#5" for the new person of proposal 5: no file can have that name
     pub parents: Vec<String>,
     pub partners: Vec<String>,
     pub children: Vec<String>,
@@ -260,6 +260,28 @@ fn restore(path: &Path, before: &Option<String>) -> Result<(), String> {
     }
 }
 
+/// The id of someone to link, who may have been new in a proposal. Nobody, if the user did not want that person.
+pub fn newcomer(proposals: &[Proposal], id: &str) -> Result<Option<String>, String> {
+    let Some(number) = id.strip_prefix('#') else { return Ok(Some(id.into())) };
+    let Some(proposal) = proposals.iter().find(|p| p.number.to_string() == number) else { return Ok(None) };
+    match proposal.state {
+        State::Waiting => Err(format!("Decide about {} first.", proposal.new_name())),
+        // the file of the new person was made first
+        State::Accepted => {
+            let file = proposal.files.first().and_then(|file| file.path.file_stem());
+            Ok(file.map(|id| id.to_string_lossy().into_owned()))
+        }
+        State::Rejected | State::Undone => Ok(None),
+    }
+}
+
+impl Proposal {
+    /// How someone new is called
+    pub fn new_name(&self) -> &str {
+        self.facts.iter().find(|fact| fact.key == "name").map_or("", |fact| &fact.new)
+    }
+}
+
 fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
     let tree = changes.tree;
     if let Some(resource) = &proposal.resource {
@@ -288,14 +310,15 @@ fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
             }
         }
     }
+    let proposals = list(tree);
     for parent in &proposal.parents {
-        changes.link(&id, "parents", parent)?;
+        newcomer(&proposals, parent)?.map_or(Ok(()), |parent| changes.link(&id, "parents", &parent))?;
     }
     for partner in &proposal.partners {
-        changes.link(&id, "partners", partner)?;
+        newcomer(&proposals, partner)?.map_or(Ok(()), |partner| changes.link(&id, "partners", &partner))?;
     }
     for child in &proposal.children {
-        changes.link(child, "parents", &id)?;
+        newcomer(&proposals, child)?.map_or(Ok(()), |child| changes.link(&child, "parents", &id))?;
     }
 
     let (mut lines, mut life) = (Vec::new(), Vec::new());
@@ -549,6 +572,31 @@ mod tests {
         if full {
             assert_eq!(files(dir), before, "all or nothing");
         }
+        // two new parents of someone, who are linked to each other
+        let new = |name: &str, partners: &[&str]| Proposal {
+            facts: vec![fact("name", "", name)],
+            children: vec!["Walter Marsh".into()],
+            partners: partners.iter().map(|id| id.to_string()).collect(),
+            ..Default::default()
+        };
+        let father = propose(dir, new("Amos Marsh", &[]));
+        let mother = propose(dir, new("Ada Finch", &[&format!("#{}", father.number)]));
+        let before = files(dir);
+        assert!(accept(dir, mother.clone()).unwrap_err().contains("Amos Marsh first"));
+        assert_eq!(files(dir), before);
+        accept(dir, father).unwrap();
+        accept(dir, mother).unwrap();
+        let tree = project::open(dir).unwrap();
+        let ada = tree.people.iter().find(|p| p.id == "Ada Finch").unwrap();
+        assert_eq!(tree.people[ada.partners[0]].id, "Amos Marsh");
+        // without the one whom the user did not want
+        let father = propose(dir, new("Abel Marsh", &[]));
+        let alone = Proposal { children: vec![], ..new("Alma Finch", &[&format!("#{}", father.number)]) };
+        let alone = propose(dir, alone);
+        reject(dir, father).unwrap();
+        accept(dir, alone).unwrap();
+        assert!(person(dir, "Alma Finch").partners.is_empty());
+
         // a child can't be the parent of an ancestor
         let edith = project::open(dir).unwrap();
         let child = edith.people.iter().find(|p| !p.parents.is_empty()).unwrap();

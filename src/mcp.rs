@@ -60,7 +60,8 @@ fn text<'a>(input: &'a Value, key: &str) -> &'a str {
 
 fn tools() -> Value {
     let id = json!({"type": "string", "description": "The exact id of a person, as other tools return it"});
-    let ids = json!({"type": "array", "items": {"type": "string"}});
+    let ids = json!({"type": "array", "items": {"type": "string"}, "description":
+        "Ids. For someone new whom you have proposed already, the number of that proposal, such as #5"});
     let facts: serde_json::Map<String, Value> =
         FACTS.iter().map(|(key, _)| (key.to_string(), json!({"type": "string"}))).collect();
     let found = |required: &[&str], properties: Value| {
@@ -454,7 +455,19 @@ fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal,
     }
     let ids = |key: &str| -> Result<Vec<String>, String> {
         let names = input[key].as_array().into_iter().flatten().filter_map(Value::as_str);
-        names.map(|name| Ok(reader.project.people[reader.find(name)?].id.clone())).collect()
+        let proposals = proposals::list(&reader.project.path);
+        let new = |p: &&Proposal| p.person.is_empty() && p.resource.is_none();
+        let find = |name: &str| match name.trim().strip_prefix('#') {
+            Some(number) => match proposals.iter().filter(new).find(|p| p.number.to_string() == number) {
+                Some(p) if p.state == State::Waiting => Ok(format!("#{number}")),
+                Some(_) => {
+                    proposals::newcomer(&proposals, name.trim())?.ok_or("The user did not want this person.".into())
+                }
+                None => Err(format!("Proposal {number} is not about someone new.")),
+            },
+            None => Ok(reader.project.people[reader.find(name)?].id.clone()),
+        };
+        names.map(find).collect()
     };
     let (parents, partners, children) = (ids("add_parents")?, ids("add_partners")?, ids("add_children")?);
     let (mut evidence, mut findings) = (Vec::new(), Vec::new());
@@ -671,6 +684,15 @@ mod tests {
             call(&server, "list_proposals", json!({})).0.contains("Thomas Oakley (1921), born: 3 FEB 1921: waiting")
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // the new person of an earlier proposal
+        let new = |name: &str, partner: &str| {
+            let facts = json!({"name": name});
+            let new = json!({"facts": facts, "add_partners": [partner], "reason": "x", "confidence": "likely"});
+            call(&server, "propose", new)
+        };
+        assert!(new("Amos Marsh", "Vera Holt").1 && new("Ada Finch", "#2").1);
+        assert!(!new("Ada Finch 2", "#1").1 && !new("Ada Finch 2", "#9").1);
+        assert_eq!(proposals::list(dir.path())[2].partners, ["#2"]);
 
         assert!(call(&server, "write_note", json!({"title": "../a: b", "text": "Looked."})).1);
         assert_eq!(std::fs::read_dir(dir.path().join("research")).unwrap().count(), 1);

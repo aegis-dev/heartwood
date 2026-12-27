@@ -845,9 +845,10 @@ impl App {
         let id = |name: &str| SharedString::from(format!("{name} {number}"));
         let name = |id: &String| {
             let person = self.people().iter().find(|q| q.id == *id);
-            person.map_or(id.clone(), |q| display_name(q).to_string())
+            let new = self.agent.proposals.iter().find(|q| format!("#{}", q.number) == *id);
+            person.map(display_name).or(new.map(Proposal::new_name)).unwrap_or(id).to_string()
         };
-        let new = p.facts.iter().find(|fact| fact.key == "name").map(|fact| fact.new.clone()).unwrap_or_default();
+        let new = p.new_name();
         let title = if let Some(resource) = &p.resource {
             format!("Search in: {}", resource.title)
         } else if p.person.is_empty() {

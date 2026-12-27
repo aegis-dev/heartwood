@@ -325,6 +325,7 @@ mod tests {
         for proposal in crate::proposals::list(&tree) {
             println!("{}", serde_json::to_string_pretty(&proposal).unwrap());
         }
+        crate::web::clear(&crate::settings::local_dir(&tree).unwrap()).unwrap();
         assert_eq!(events.last(), Some(&Event::Done));
         events
     }

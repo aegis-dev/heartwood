@@ -6,6 +6,6 @@ Task: find relatives of one person that are not in the tree yet.
 3. Search the resources that fit the place and the time. Pages come slowly on purpose, so think before you open one.
 4. Propose each new person on their own, with the relation, facts, findings and evidence. Say in `reason` what agrees and
    what does not. As `url`, give the picture or book itself, and as `part` the page of a book, so that Heartwood keeps a
-   copy. Someone can be linked to a new person only after the user has accepted that one.
+   copy. To link someone to a new person, give the number of that proposal, such as #5.
 
 One proven parent is worth more than five likely ones.
