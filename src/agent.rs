@@ -203,6 +203,7 @@ fn doing(tool: &str, times: usize) -> String {
         "read_guide" => ("Read about the records of the region", "Read about the records of the region"),
         "open_document" => ("Looked at the document", "Looked at the document"),
         "suggest_resource" => ("Suggested a place to search", "Suggested places to search"),
+        "Agent" => ("Sent a helper to search", "Sent helpers to search"),
         "write_note" => ("Wrote a research note", "Wrote research notes"),
         other => (other, other),
     };

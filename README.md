@@ -53,6 +53,8 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
   the name.
 - Claude reads handwriting from enlarged slices of the picture, at least three times as large as the page is shown, and
   names letter by letter. For records of Lithuania and its neighbours it has a guide to the languages, names and archives.
+- Claude Opus does the work, because it reads old handwriting best. Long searches it gives to Claude Sonnet, which costs
+  less, and then reads each entry that was found itself.
 - What it finds about a life, such as work, homes, estate, property and photos, goes under `## Life events` in the
   person's file, each with its source.
 - "Read a document" reads a photo, a scan, or a page of a scanned PDF or DjVu book. You can also just ask something.

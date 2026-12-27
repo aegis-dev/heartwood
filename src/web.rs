@@ -418,6 +418,7 @@ fn djvu(bytes: &[u8], number: usize) -> Result<(DynamicImage, usize), String> {
     if number > count {
         return Err(format!("This book has only {count} pages."));
     }
+    let failed = |e: &dyn std::fmt::Display| format!("Page {number} of this DjVu book can't be read: {e}. Others may.");
     let page = book.page(number - 1).map_err(|e| failed(&e))?;
     let (width, height) = (u32::from(page.width()), u32::from(page.height()));
     let scale = (LARGEST_SIDE / width.max(height).max(1) as f32).min(1.0);
@@ -738,6 +739,28 @@ pub mod tests {
         for end in (0..book.len()).step_by(book.len() / 20) {
             show_file(&book[..end], 1).ok(); // whatever is damaged, it answers
         }
+    }
+
+    /// 71 million pixels, as in registers scanned at 600 dpi
+    #[test]
+    fn large_djvu_pages() {
+        let (width, height) = (7000, 10200);
+        let mut ink = djvu_rs::Bitmap::new(width, height);
+        for (x, y) in (1000..2000).flat_map(|x| (1000..2000).map(move |y| (x, y))) {
+            ink.set_black(x, y);
+        }
+        let chunk = |name: &[u8], data: &[u8]| {
+            let padding = &[0][..data.len() % 2];
+            [name, &(data.len() as u32).to_be_bytes(), data, padding].concat()
+        };
+        let size = [(width as u16).to_be_bytes(), (height as u16).to_be_bytes()].concat();
+        let about = [&size[..], &[24, 0, 88, 2, 22, 1]].concat(); // version, 600 dpi, gamma, not turned
+        let ink = djvu_rs::jb2_encode::encode_jb2_dict(&ink);
+        let page = [&b"DJVU"[..], &chunk(b"INFO", &about), &chunk(b"Sjbz", &ink)].concat();
+        let (page, count) = djvu(&[&b"AT&T"[..], &chunk(b"FORM", &page)].concat(), 1).unwrap();
+        assert_eq!((page.width().max(page.height()), count), (LARGEST_SIDE as u32, 1));
+        let page = page.to_luma8();
+        assert!(page.get_pixel(1200, 1200)[0] < 60 && page.get_pixel(4000, 4000)[0] > 200);
     }
 
     #[test]

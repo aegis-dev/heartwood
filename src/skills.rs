@@ -2,6 +2,10 @@
 
 pub const RULES: &str = include_str!("skills/rules.md");
 
+/// For Claude Code, which can give a search to a cheaper model: how to do that, and what that one is told
+pub const SEARCH: &str = include_str!("skills/search.md");
+pub const SEARCHER: &str = include_str!("skills/searcher.md");
+
 /// Knowledge about the records of a region: a name, what it covers, the text
 pub const GUIDES: [(&str, &str, &str); 1] = [(
     "lithuania",

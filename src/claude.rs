@@ -1,11 +1,28 @@
 //! Runs Claude Code, the user's own and signed in by the user, and tells what it writes. Heartwood never sees
-//! the account. Claude gets the tools of `mcp.rs` and no others: no shell, no files, no web.
+//! the account. Claude gets the tools of `mcp.rs` and no others: no shell, no files, no web. The best model decides, and
+//! can send a cheaper one to search.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+
+/// Reads old handwriting best of the models compared: 60 of 61 names, where Sonnet read 49 and Haiku 26
+const MODEL: &str = "opus";
+const SEARCHER: &str = "sonnet";
+/// What the searcher gets: all that reads, nothing that proposes or writes
+const SEARCHER_TOOLS: [&str; 9] = [
+    "find_people",
+    "read_person",
+    "read_guide",
+    "list_sources",
+    "read_source",
+    "list_resources",
+    "open_page",
+    "open_document",
+    "zoom",
+];
 
 /// Whether Claude can be asked something
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,7 +100,7 @@ pub struct Question<'a> {
     pub session: Option<&'a str>,
     /// May living people be named?
     pub living: bool,
-    /// Another model than the one that Claude Code would take
+    /// Another model than `MODEL`
     pub model: Option<&'a str>,
 }
 
@@ -104,21 +121,29 @@ fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<E
     let (config, rules) = (question.dir.join("servers.json"), question.dir.join("rules.md"));
     std::fs::create_dir_all(question.dir)
         .and_then(|()| std::fs::write(&config, servers.to_string()))
-        .and_then(|()| std::fs::write(&rules, crate::skills::RULES))
+        .and_then(|()| std::fs::write(&rules, [crate::skills::RULES, crate::skills::SEARCH].concat()))
         .map_err(|e| format!("Could not write to {}: {e}", question.dir.display()))?;
+    // not in a file, which older versions can't read
+    let agents = json!({"searcher": {
+        "description": "Searches indexes and books for entries, and reports what may fit",
+        "prompt": crate::skills::SEARCHER,
+        "tools": SEARCHER_TOOLS.map(|tool| format!("mcp__heartwood__{tool}")),
+        "model": SEARCHER,
+    }});
     let mut command = command(program);
     command
+        // Claude waits for the searcher, and has no other helpers
+        .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+        .env("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS", "1")
         .current_dir(question.dir)
         .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .args(["--include-partial-messages", "--strict-mcp-config", "--disable-slash-commands"])
-        .args(["--tools", "", "--allowedTools", "mcp__heartwood", "--permission-mode", "dontAsk"])
+        .args(["--tools", "Agent", "--allowedTools", "mcp__heartwood,Agent", "--permission-mode", "dontAsk"])
         .args(["--setting-sources", "", "--mcp-config"])
         .arg(&config)
         .arg("--system-prompt-file")
-        .arg(&rules);
-    if let Some(model) = question.model {
-        command.args(["--model", model]);
-    }
+        .arg(&rules)
+        .args(["--model", question.model.unwrap_or(MODEL), "--agents", &agents.to_string()]);
     if let Some(session) = question.session {
         command.args(["--resume", session]);
     }
@@ -168,6 +193,8 @@ fn events_in(line: &str) -> Vec<Event> {
             }
             events
         }
+        // what the searcher says is for Claude
+        ("stream_event", _) if line["parent_tool_use_id"].is_string() => Vec::new(),
         ("stream_event", _) => {
             let delta = &line["event"]["delta"];
             if delta["type"] == "text_delta" { vec![Event::Text(text(&delta["text"]))] } else { Vec::new() }
@@ -204,6 +231,10 @@ mod tests {
             (
                 r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Hi"}}}"#,
                 vec![Event::Text("Hi".into())],
+            ),
+            (
+                r#"{"type":"stream_event","parent_tool_use_id":"1","event":{"delta":{"type":"text_delta","text":"Hi"}}}"#,
+                vec![],
             ),
             (r#"{"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"Hm"}}}"#, vec![]),
             (
@@ -298,6 +329,16 @@ mod tests {
                     letters are doubtful. Open at most eight pages.";
         let events = ask_real_claude(text, Some("https://genmetrika.eu"), None, None);
         assert!(events.contains(&Event::Tool("zoom".into())));
+    }
+
+    /// Whether it leaves a long search to the cheaper model, and then looks itself
+    #[test]
+    #[ignore = "asks Claude with the account that is signed in, and a website"]
+    fn real_claude_sends_a_searcher() {
+        let text = std::env::var("HEARTWOOD_ASK").expect("set HEARTWOOD_ASK to a search in https://genmetrika.eu");
+        let events = ask_real_claude(&text, Some("https://genmetrika.eu"), None, None);
+        let sent = events.iter().position(|event| *event == Event::Tool("Agent".into())).expect("no searcher");
+        assert!(events[sent..].contains(&Event::Tool("zoom".into())));
     }
 
     /// To compare how models read: `HEARTWOOD_MODEL=haiku HEARTWOOD_FILE=page.jpg HEARTWOOD_ASK="Entry 46" cargo test

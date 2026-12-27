@@ -1,0 +1,20 @@
+[package]
+name = "djvu-jb2"
+version = "0.46.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Pure-Rust DjVu JB2 bilevel image decoder"
+repository = "https://github.com/matyushkin/djvu-rs"
+
+[dependencies]
+thiserror = "2"
+rayon = { version = "1", optional = true }
+djvu-zp = { version = "0.46.0", default-features = false }
+djvu-bitmap = { version = "0.46.0", default-features = false }
+
+[features]
+default = ["std"]
+std = ["djvu-zp/std", "djvu-bitmap/std"]
+parallel = ["dep:rayon", "std"]
+experimental = ["std"]
