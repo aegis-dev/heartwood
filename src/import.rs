@@ -2,7 +2,7 @@
 
 use crate::describe::Describer;
 use crate::gedcom::{self, Gedcom, Node, Person};
-use crate::project::{self, PEOPLE};
+use crate::project::{self, PEOPLE, SOURCES, file_name};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -64,11 +64,17 @@ fn convert(bytes: &[u8]) -> Result<Files, String> {
         unpack_pictures(&mut g, zip, &mut budget, &mut files)?;
     }
 
-    let names = file_names(&g.persons);
-    let describer = Describer::new(&g, &names);
+    let mut taken = HashSet::new();
+    let names = file_names(&g.persons, &mut taken);
+    let describer = Describer::new(&g, &names, &mut taken);
     for p in &g.persons {
         let text = front_matter(p, &g, &names) + "\n" + &describer.person(p);
         files.push((format!("{PEOPLE}/{}.md", names[&p.id]), (text.trim_end().to_string() + "\n").into_bytes()));
+    }
+    for (name, front, text) in describer.sources() {
+        let front: String = front.iter().map(|(key, value)| format!("{key}: {}\n", project::scalar(value))).collect();
+        let text = format!("---\n{front}---\n\n{text}").trim_end().to_string() + "\n";
+        files.push((format!("{SOURCES}/{name}.md"), text.into_bytes()));
     }
     let about = format!("# About this tree\n\n{}", describer.about());
     files.push((project::ABOUT.into(), (about.trim_end().to_string() + "\n").into_bytes()));
@@ -150,38 +156,24 @@ fn portrait(p: &Person, g: &Gedcom) -> Option<String> {
 
 // ---------- file names ----------
 
-/// A name that every file system, and a [[link]], can hold
-fn file_name(name: &str) -> String {
-    let allowed = |c: char| !c.is_control() && !r#"\/:*?"<>|#^[]"#.contains(c);
-    let name: String = name.chars().map(|c| if allowed(c) { c } else { ' ' }).take(100).collect();
-    let name = gedcom::clean(&name).trim_matches(['.', ' ']).to_string();
-    match name.to_uppercase().as_str() {
-        "" => "Unknown".into(),
-        "CON" | "PRN" | "AUX" | "NUL" => name + "_", // reserved on Windows
-        _ => name,
-    }
-}
-
 /// Adds a number if the name is taken. Windows and macOS do not tell upper from lower case.
-fn unique(name: &str, taken: &mut HashSet<String>) -> String {
-    let numbered = (2..).map(|n| format!("{name} {n}"));
-    [name.to_string()].into_iter().chain(numbered).find(|n| taken.insert(project::key(n))).unwrap()
+pub fn unique(name: &str, taken: &mut HashSet<String>) -> String {
+    project::numbered(name).find(|n| taken.insert(project::key(n))).unwrap()
 }
 
 /// GEDCOM id -> file name without ".md". People of the same name are told apart by birth year.
-fn file_names(persons: &[Person]) -> HashMap<String, String> {
+fn file_names(persons: &[Person], taken: &mut HashSet<String>) -> HashMap<String, String> {
     static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{4}\b").unwrap());
     let mut count: HashMap<String, u32> = HashMap::new();
     for p in persons {
         *count.entry(project::key(&file_name(&p.name))).or_default() += 1;
     }
-    let mut taken = HashSet::new();
     let mut name = |p: &Person| {
         let name = file_name(&p.name);
         let year = p.birth_date.as_deref().and_then(|d| YEAR.find(d));
         match year {
-            Some(year) if count[&project::key(&name)] > 1 => unique(&format!("{name} ({})", year.as_str()), &mut taken),
-            _ => unique(&name, &mut taken),
+            Some(year) if count[&project::key(&name)] > 1 => unique(&format!("{name} ({})", year.as_str()), taken),
+            _ => unique(&name, taken),
         }
     };
     persons.iter().map(|p| (p.id.clone(), name(p))).collect()
@@ -222,16 +214,13 @@ fn front_matter(p: &Person, g: &Gedcom, names: &HashMap<String, String>) -> Stri
 }
 
 /// Copies a picture into media/ and returns its path in the project
-pub fn add_picture(dir: &Path, person: &str, source: &Path) -> Result<String, String> {
-    let ext = source.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    if !project::IMAGE_TYPES.contains(&ext.as_str()) {
-        return Err("Only image files are accepted".into());
-    }
+/// Copies a file into media/, named after what it belongs to
+pub fn add_file(dir: &Path, name: &str, source: &Path) -> Result<String, String> {
+    let ext = source.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default();
     let media = dir.join("media");
     fs::create_dir_all(&media).map_err(|e| e.to_string())?;
-    let numbered = (2..).map(|n| format!("{person} {n}.{ext}"));
-    for name in [format!("{person}.{ext}")].into_iter().chain(numbered) {
-        // never over an existing picture
+    for name in project::numbered(name).map(|name| name + &ext) {
+        // never over an existing file
         match File::create_new(media.join(&name)) {
             Ok(mut file) => {
                 let mut from = File::open(source).map_err(|e| e.to_string())?;

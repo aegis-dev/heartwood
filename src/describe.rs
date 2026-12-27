@@ -1,10 +1,10 @@
 //! Turns GEDCOM records into Markdown lists for people to read. Works from the record tree
 //! itself, so a field nobody has thought of still shows up, under its tag name.
 
-use crate::dates;
 use crate::gedcom::{Family, Gedcom, Node, Person, clean};
+use crate::{dates, import, project};
 use regex::{Captures, Regex};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 type Labels = LazyLock<HashMap<&'static str, &'static str>>;
@@ -171,14 +171,27 @@ pub struct Describer<'a> {
     records: HashMap<&'a str, &'a Node>,
     /// GEDCOM id of each person -> name of their file
     files: &'a HashMap<String, String>,
+    /// The same for sources
+    sources: HashMap<&'a str, String>,
     gedcom: &'a Gedcom,
 }
 
+/// A source's file name, its properties and its text
+type SourceFile<'a> = (&'a str, Vec<(&'static str, String)>, String);
+
+fn source_title(source: &Node) -> String {
+    let title = ["TITL", "ABBR", "TEXT"].iter().find_map(|t| source.child(t)?.value.as_deref());
+    clean(&plain_text(title.unwrap_or("Untitled source")))
+}
+
 impl<'a> Describer<'a> {
-    pub fn new(gedcom: &'a Gedcom, files: &'a HashMap<String, String>) -> Self {
+    pub fn new(gedcom: &'a Gedcom, files: &'a HashMap<String, String>, taken: &mut HashSet<String>) -> Self {
         let nodes = gedcom.others.iter().chain(gedcom.families.iter().map(|f| &f.node));
         let records = nodes.filter_map(|n| Some((n.xref.as_deref()?, n))).collect();
-        Describer { records, files, gedcom }
+        let sources = gedcom.others.iter().filter(|r| r.tag == "SOUR");
+        let mut name = |r: &Node| import::unique(&project::file_name(&source_title(r)), taken);
+        let sources = sources.filter_map(|r| Some((r.xref.as_deref()?, name(r)))).collect();
+        Describer { records, files, sources, gedcom }
     }
 
     fn target(&self, n: &Node) -> Option<&'a Node> {
@@ -281,17 +294,14 @@ impl<'a> Describer<'a> {
         bullet(&kind, &text, &nested)
     }
 
-    /// The source's title only: the rest is in About.md, once
+    /// A link to the source, which has a file of its own
     fn citation(&self, n: &Node, name: &str, depth: u32) -> String {
-        let title = self.target(n).map(|s| {
-            let title = ["TITL", "ABBR", "TEXT"].iter().find_map(|t| s.child(t)?.value.as_deref());
-            escape(&clean(title.unwrap_or("Untitled source")))
-        });
+        let link = n.ptr.as_deref().and_then(|ptr| self.sources.get(ptr)).map(|name| format!("[[{name}]]"));
         // quoted text sits at different depths in the versions of the format
         let (data, rest): (Vec<&Node>, Vec<&Node>) =
             n.children.iter().partition(|c| c.tag == "DATA" && c.value.is_none());
         let rest = data.iter().flat_map(|d| &d.children).chain(rest);
-        bullet(name, &title.unwrap_or_else(|| self.value(n)), &self.list(rest, depth + 1))
+        bullet(name, &link.unwrap_or_else(|| self.value(n)), &self.list(rest, depth + 1))
     }
 
     fn media(&self, n: &Node, name: &str, depth: u32) -> String {
@@ -421,7 +431,29 @@ impl<'a> Describer<'a> {
         bullet(&kind, &self.people(f.partners()), &bullet("Siblings", &siblings(), ""))
     }
 
-    /// Records that belong to no person: file header, sources, unused notes, ...
+    pub fn sources(&self) -> Vec<SourceFile<'_>> {
+        let mut out = Vec::new();
+        for r in &self.gedcom.others {
+            let Some(name) = r.xref.as_deref().and_then(|x| self.sources.get(x)) else { continue };
+            let mut front = vec![("title", source_title(r))];
+            let mut shown: Vec<&Node> = r.child("TITL").into_iter().collect();
+            let repository = |n: &Node| self.target(n).and_then(|r| r.child("NAME")).map(Node::text);
+            for (key, tag) in [("author", "AUTH"), ("published", "PUBL"), ("repository", "REPO")] {
+                let Some(n) = r.child(tag).filter(|n| n.children.is_empty()) else { continue };
+                let value = if tag == "REPO" { repository(n) } else { Some(clean(&plain_text(&n.text()))) };
+                if let Some(value) = value.filter(|v| !v.is_empty()) {
+                    front.push((key, value));
+                    shown.push(n);
+                }
+            }
+            let rest =
+                r.children.iter().filter(|c| !shown.iter().any(|s| std::ptr::eq(*s, *c) && s.children.is_empty()));
+            out.push((name.as_str(), front, join([self.value(r), self.list(rest, 0)], "\n\n")));
+        }
+        out
+    }
+
+    /// Records that belong to no person: file header, unused notes, ...
     pub fn about(&self) -> String {
         fn pointers<'b>(n: &'b Node, out: &mut std::collections::HashSet<&'b str>) {
             out.extend(n.ptr.as_deref());
@@ -434,6 +466,9 @@ impl<'a> Describer<'a> {
         let lost_families = self.gedcom.families.iter().filter(|f| f.partners().is_empty() && f.children.is_empty());
         let mut out = String::new();
         for r in self.gedcom.others.iter().chain(lost_families.map(|f| &f.node)) {
+            if r.xref.as_deref().is_some_and(|x| self.sources.contains_key(x)) {
+                continue;
+            }
             let shared = ["NOTE", "SNOTE", "OBJE"].contains(&r.tag.as_str());
             if shared && r.xref.as_deref().is_some_and(|x| used.contains(x)) {
                 continue; // written out in full where it is used

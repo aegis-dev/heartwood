@@ -1,20 +1,19 @@
-//! A project is a folder with one Markdown file per person in people/. The front matter holds
-//! what the tree needs, the text below is free. A person's id is their file name without ".md",
-//! and that is what [[links]] between people refer to.
+//! A project is a folder with one Markdown file per person in people/ and per source in sources/.
+//! The front matter holds what the app needs, the text below is free. An id is a file name without
+//! ".md", and that is what [[links]] refer to.
 
+use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 use yaml_rust2::{Yaml, YamlLoader};
 
 pub const PEOPLE: &str = "people";
+pub const SOURCES: &str = "sources";
 pub const ABOUT: &str = "About.md";
 pub const IMAGE_TYPES: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
-
-/// What can be changed from the app; anything else in the front matter is left alone
-const EDITABLE: [&str; 9] =
-    ["name", "married_name", "sex", "born", "birthplace", "died", "deathplace", "deceased", "photo"];
 
 #[derive(Debug, PartialEq)]
 pub struct Project {
@@ -22,6 +21,7 @@ pub struct Project {
     pub name: String,
     pub path: PathBuf,
     pub people: Vec<Person>,
+    pub sources: Vec<Source>,
     /// Files that need attention, for people to read
     pub problems: Vec<String>,
 }
@@ -44,13 +44,29 @@ pub struct Person {
     pub partners: Vec<usize>,
 }
 
+/// Where something is known from: a parish register, a book, a letter, a website
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Source {
+    pub id: String,
+    pub title: String,
+    pub author: Option<String>,
+    pub published: Option<String>,
+    /// The archive or library that keeps it
+    pub repository: Option<String>,
+    pub url: Option<String>,
+    /// A scan or document in the project
+    pub file: Option<String>,
+    /// Places in `Project::people` of those whose files link to it
+    pub cited_by: Vec<usize>,
+}
+
 /// For comparing file names: Windows and macOS ignore case, and macOS may store accents separately
 pub fn key(name: &str) -> String {
     name.nfc().collect::<String>().to_lowercase()
 }
 
 fn markdown_files(dir: &Path) -> Vec<PathBuf> {
-    let entries = fs::read_dir(dir.join(PEOPLE)).into_iter().flatten().flatten();
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
     let mut files: Vec<PathBuf> = entries
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| e.path())
@@ -61,29 +77,34 @@ fn markdown_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 pub fn has_people(dir: &Path) -> bool {
-    !markdown_files(dir).is_empty()
+    !markdown_files(&dir.join(PEOPLE)).is_empty()
 }
 
 pub fn open(dir: &Path) -> Result<Project, String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a folder", dir.display()));
     }
-    let mut people = Vec::new();
-    let mut links = Vec::new();
     let mut problems = Vec::new();
-    for path in markdown_files(dir) {
-        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let file = fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| parse(&id, &text));
-        let (person, relatives) = file.unwrap_or_else(|e| {
-            problems.push(format!("{id}.md: {e}"));
-            (Person { name: id.clone(), id, ..Default::default() }, Default::default())
-        });
-        people.push(person);
-        links.push(relatives);
-    }
+    // each file's id, properties and text
+    let mut load_all = |folder: &str| -> Vec<(String, Yaml, String)> {
+        let load_one = |path: PathBuf| {
+            let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let file = fs::read_to_string(&path).map_err(|e| e.to_string());
+            let file = file.map(|text| normalise(&text)).and_then(|text| Ok((properties(&text)?, text)));
+            let (yaml, text) = file.unwrap_or_else(|e| {
+                problems.push(format!("{id}.md: {e}"));
+                (Yaml::Hash(Default::default()), String::new())
+            });
+            (id, yaml, text)
+        };
+        markdown_files(&dir.join(folder)).into_iter().map(load_one).collect()
+    };
+    let (person_files, source_files) = (load_all(PEOPLE), load_all(SOURCES));
+    let mut people: Vec<Person> = person_files.iter().map(|(id, yaml, _)| person(id, yaml)).collect();
+    let mut sources: Vec<Source> = source_files.iter().map(|(id, yaml, _)| source(id, yaml)).collect();
 
     let places: HashMap<String, usize> = people.iter().enumerate().map(|(i, p)| (key(&p.id), i)).collect();
-    for (i, (person, relatives)) in people.iter_mut().zip(links).enumerate() {
+    for (i, (person, (_, yaml, _))) in people.iter_mut().zip(&person_files).enumerate() {
         let mut find = |links: Vec<String>| -> Vec<usize> {
             let find_one = |link: String| {
                 let place = places.get(&key(&link)).copied().filter(|p| *p != i);
@@ -94,16 +115,28 @@ pub fn open(dir: &Path) -> Result<Project, String> {
             };
             links.into_iter().filter_map(find_one).collect()
         };
-        let [parents, partners] = relatives.map(&mut find);
-        (person.parents, person.partners) = (parents, partners);
+        (person.parents, person.partners) = (find(links(&yaml["parents"])), find(links(&yaml["partners"])));
         if person.parents.len() > 2 {
             problems.push(format!("{}.md: only the first two parents are shown", person.id));
             person.parents.truncate(2);
         }
     }
+    let places: HashMap<String, usize> = sources.iter().enumerate().map(|(i, s)| (key(&s.id), i)).collect();
+    for (i, (_, _, text)) in person_files.iter().enumerate() {
+        for link in LINK.captures_iter(text) {
+            let cited = places.get(&key(link_target(&link[1]))).map(|place| &mut sources[*place].cited_by);
+            if let Some(cited) = cited.filter(|cited| cited.last() != Some(&i)) {
+                cited.push(i);
+            }
+        }
+    }
+    sources.sort_by_cached_key(|s| key(&s.title));
     let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy().into_owned();
-    Ok(Project { name, path: dir.to_path_buf(), people, problems })
+    Ok(Project { name, path: dir.to_path_buf(), people, sources, problems })
 }
+
+/// [[Name]], with or without a folder in front and a text to show behind it
+static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]\n]+)\]\]").unwrap());
 
 /// Front matter and the text below it. Without front matter everything is text.
 fn split(text: &str) -> (&str, &str) {
@@ -157,18 +190,30 @@ fn links(value: &Yaml) -> Vec<String> {
     }
 }
 
-/// The person, and the names of their parents and partners
-fn parse(id: &str, text: &str) -> Result<(Person, [Vec<String>; 2]), String> {
-    let text = normalise(text);
+/// The front matter of a file that is safe to read and to write
+fn properties(text: &str) -> Result<Yaml, String> {
     if text.lines().any(|l| l.starts_with("<<<<<<< ")) {
         return Err("has an unresolved git conflict".into());
     }
-    let yaml = load(split(&text).0)?;
+    load(split(text).0)
+}
+
+/// Without a name in the file, the file's name. An empty name means that it is unknown.
+fn name_of(id: &str, name: &Yaml) -> String {
+    text_of(name).unwrap_or_else(|| if name.is_badvalue() { id.into() } else { String::new() })
+}
+
+/// The path in "media/face.jpg" or "[[media/face.jpg]]"
+fn path_of(value: &Yaml) -> Option<String> {
+    text_of(value).map(|p| p.trim_start_matches("[[").trim_end_matches("]]").to_string())
+}
+
+fn person(id: &str, yaml: &Yaml) -> Person {
     let field = |key: &str| text_of(&yaml[key]);
     let died = field("died");
-    let person = Person {
+    Person {
         id: id.to_string(),
-        name: field("name").unwrap_or_else(|| if yaml["name"].is_badvalue() { id.into() } else { String::new() }),
+        name: name_of(id, &yaml["name"]),
         married_name: field("married_name"),
         sex: field("sex").map(|s| s.to_uppercase()),
         born: field("born"),
@@ -176,10 +221,23 @@ fn parse(id: &str, text: &str) -> Result<(Person, [Vec<String>; 2]), String> {
         deceased: died.is_some() || field("deceased").as_deref() == Some("true"),
         died,
         deathplace: field("deathplace"),
-        photo: field("photo").map(|p| p.trim_start_matches("[[").trim_end_matches("]]").to_string()),
+        photo: path_of(&yaml["photo"]),
         ..Default::default()
-    };
-    Ok((person, [links(&yaml["parents"]), links(&yaml["partners"])]))
+    }
+}
+
+fn source(id: &str, yaml: &Yaml) -> Source {
+    let field = |key: &str| text_of(&yaml[key]);
+    Source {
+        id: id.to_string(),
+        title: field("title").unwrap_or_else(|| id.into()),
+        author: field("author"),
+        published: field("published"),
+        repository: field("repository"),
+        url: field("url"),
+        file: path_of(&yaml["file"]),
+        cited_by: Vec::new(),
+    }
 }
 
 /// A value for the front matter, in quotes only where YAML would misread it
@@ -214,11 +272,46 @@ fn set(front: &str, key: &str, value: Option<&str>) -> String {
     if found { out } else { out + &new }
 }
 
-pub fn person_file(dir: &Path, id: &str) -> Result<PathBuf, String> {
+/// The file of a person or a source: `folder` is `PEOPLE` or `SOURCES`
+pub fn file(dir: &Path, folder: &str, id: &str) -> Result<PathBuf, String> {
     if id.is_empty() || id.contains(['/', '\\']) {
         return Err("Invalid file name".into());
     }
-    Ok(dir.join(PEOPLE).join(format!("{id}.md")))
+    Ok(dir.join(folder).join(format!("{id}.md")))
+}
+
+/// Adds an empty file and returns its id. No two files of a project share a name, so that links are clear.
+pub fn create(dir: &Path, folder: &str, name: &str) -> Result<String, String> {
+    let name = file_name(name);
+    let taken: Vec<String> = [PEOPLE, SOURCES]
+        .iter()
+        .flat_map(|folder| markdown_files(&dir.join(folder)))
+        .map(|path| key(&path.file_stem().unwrap().to_string_lossy()))
+        .collect();
+    let id = numbered(&name).find(|name| !taken.contains(&key(name))).unwrap();
+    let path = file(dir, folder, &id)?;
+    fs::create_dir_all(dir.join(folder))
+        .and_then(|()| fs::File::create_new(&path))
+        .and_then(|mut file| std::io::Write::write_all(&mut file, b"---\n---\n"))
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    Ok(id)
+}
+
+/// "Name", "Name 2", "Name 3", ...
+pub fn numbered(name: &str) -> impl Iterator<Item = String> {
+    [name.to_string()].into_iter().chain((2..).map(move |n| format!("{name} {n}")))
+}
+
+/// A name that every file system, and a [[link]], can hold
+pub fn file_name(name: &str) -> String {
+    let allowed = |c: char| !c.is_control() && !r#"\/:*?"<>|#^[]"#.contains(c);
+    let name: String = name.chars().map(|c| if allowed(c) { c } else { ' ' }).take(100).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(['.', ' ']).to_string();
+    match name.to_uppercase().as_str() {
+        "" => "Unknown".into(),
+        "CON" | "PRN" | "AUX" | "NUL" => name + "_", // reserved on Windows
+        _ => name,
+    }
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -226,46 +319,35 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// Writes the changed properties, and the text if given, into the file as it is on disk now
-pub fn save(
-    dir: &Path,
-    id: &str,
-    changes: &BTreeMap<String, Option<String>>,
-    body: Option<&str>,
-) -> Result<(), String> {
-    let path = person_file(dir, id)?;
-    let old = read(&path)?;
-    parse(id, &old)?; // never write into a file that is not understood
+pub fn save(path: &Path, changes: &BTreeMap<String, Option<String>>, body: Option<&str>) -> Result<(), String> {
+    let old = read(path)?;
     let text = normalise(&old);
+    properties(&text)?; // never write into a file that is not understood
     let (front, old_body) = split(&text);
     let mut front = front.to_string();
     for (key, value) in changes {
-        if !EDITABLE.contains(&key.as_str()) {
-            return Err(format!("{key} cannot be changed here"));
-        }
         front = set(&front, key, value.as_deref());
     }
     let body = body.map(|b| format!("\n{}\n", normalise(b).trim()));
     let mut text = format!("---\n{front}---\n{}", body.as_deref().unwrap_or(old_body));
-    parse(id, &text)?;
+    properties(&text)?;
     if old.contains("\r\n") {
         text = text.replace('\n', "\r\n");
     }
     // written next to it and moved, so that a crash or a sync never sees half a file
-    let temporary = path.with_file_name(format!(".{id}.tmp"));
+    let temporary = path.with_file_name(format!(".{}.tmp", path.file_stem().unwrap_or_default().to_string_lossy()));
     fs::write(&temporary, text)
-        .and_then(|()| fs::rename(&temporary, &path))
+        .and_then(|()| fs::rename(&temporary, path))
         .map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
-/// The text of a person's file, or of About.md
-pub fn note(dir: &Path, id: Option<&str>) -> Result<String, String> {
-    let path = id.map_or_else(|| Ok(dir.join(ABOUT)), |id| person_file(dir, id))?;
-    let text = normalise(&read(&path)?);
-    Ok(split(&text).1.trim().to_string())
+/// The text of a file, without its properties
+pub fn note(path: &Path) -> Result<String, String> {
+    Ok(split(&normalise(&read(path)?)).1.trim().to_string())
 }
 
-/// Where a picture named in a file is. Only inside the project: files can come from other people.
-pub fn picture(dir: &Path, name: &str) -> Option<PathBuf> {
+/// Where a picture or document named in a file is. Only inside the project: files can come from other people.
+pub fn attachment(dir: &Path, name: &str) -> Option<PathBuf> {
     let path = Path::new(name.trim_start_matches("../").trim_start_matches("./"));
     let inside = path.components().all(|c| matches!(c, Component::Normal(_)));
     inside.then(|| dir.join(path))
@@ -290,8 +372,11 @@ mod tests {
     fn ids<'a>(p: &'a Project, people: &[usize]) -> Vec<&'a str> {
         people.iter().map(|i| p.people[*i].id.as_str()).collect()
     }
-    fn file(dir: &Path, id: &str) -> String {
-        fs::read_to_string(person_file(dir, id).unwrap()).unwrap()
+    fn path(dir: &Path, id: &str) -> PathBuf {
+        file(dir, PEOPLE, id).unwrap()
+    }
+    fn text(dir: &Path, id: &str) -> String {
+        fs::read_to_string(path(dir, id)).unwrap()
     }
     fn change(key: &str, value: Option<&str>) -> BTreeMap<String, Option<String>> {
         BTreeMap::from([(key.to_string(), value.map(String::from))])
@@ -316,16 +401,25 @@ mod tests {
         // the birth family is drawn, the adoptive one is described
         let peter = person(&project, "Peter Žukas");
         assert!(peter.parents.is_empty());
-        assert!(file(dir.path(), &peter.id).contains("**Adopted parents:** [[Martin Oakley]], [[Helen Reed]]"));
+        assert!(text(dir.path(), &peter.id).contains("**Adopted parents:** [[Martin Oakley]], [[Helen Reed]]"));
         let unknown = person(&project, "Unknown");
         assert_eq!(unknown.name, "");
 
-        let thomas = file(dir.path(), "Thomas Oakley (1921)");
+        let thomas = text(dir.path(), "Thomas Oakley (1921)");
         assert!(thomas.contains("- **Marriage:** with [[Edith Marsh]], 12 Jun 1948, York"), "{thomas}");
         assert!(thomas.contains("- **Occupation:** Clockmaker, from 1946 to 1980"), "{thomas}");
         assert_eq!(thomas.matches("1921").count(), 1, "dates are only in the front matter");
         assert!(!thomas.contains("example.com"), "emails are left out");
-        assert!(note(dir.path(), None).unwrap().contains("York parish registers"));
+
+        assert!(thomas.contains("**Source:** [[York parish registers]]"), "{thomas}");
+        assert_eq!(project.sources.len(), 1);
+        let source = &project.sources[0];
+        assert_eq!(
+            (source.title.as_str(), source.author.as_deref()),
+            ("York parish registers", Some("Diocese of York"))
+        );
+        assert_eq!(ids(&project, &source.cited_by), ["Thomas Oakley (1921)"]);
+        assert!(!note(&dir.path().join(ABOUT)).unwrap().contains("York parish registers"));
 
         let again = import::import(dir.path(), Path::new(FAMILY));
         assert!(again.unwrap_err().contains("already holds"));
@@ -335,13 +429,13 @@ mod tests {
     fn imports_the_specification_samples() {
         for (sample, count) in [("maximal70.ged", 4), ("maximal551.ged", 0)] {
             let dir = tempfile::tempdir().unwrap();
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(sample);
-            import::import(dir.path(), &path).unwrap();
+            let family = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(sample);
+            import::import(dir.path(), &family).unwrap();
             let project = open(dir.path()).unwrap();
             assert_eq!(project.problems, Vec::<String>::new());
             assert!(project.people.len() >= count.max(1));
             for p in &project.people {
-                note(dir.path(), Some(&p.id)).unwrap();
+                note(&path(dir.path(), &p.id)).unwrap();
             }
         }
     }
@@ -381,30 +475,29 @@ mod tests {
     fn saving_changes_only_what_was_changed() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join(PEOPLE)).unwrap();
-        let path = person_file(dir.path(), "Ann").unwrap();
+        let path = path(dir.path(), "Ann");
         let before = "---\nname: Ann # hers\ntags:\n- family\nborn: >\n  about\n  1900\nborn_in: x\nparents: [[Bob]]\n---\n\nText\n";
         fs::write(&path, before).unwrap();
-        save(dir.path(), "Ann", &change("born", Some("3 MAR 1901")), None).unwrap();
-        assert_eq!(file(dir.path(), "Ann"), before.replace(">\n  about\n  1900", "3 MAR 1901"));
-        save(dir.path(), "Ann", &change("born", None), None).unwrap();
-        save(dir.path(), "Ann", &change("died", Some("yes: \"no\"")), Some("New\r\ntext")).unwrap();
-        let after = file(dir.path(), "Ann");
+        save(&path, &change("born", Some("3 MAR 1901")), None).unwrap();
+        assert_eq!(text(dir.path(), "Ann"), before.replace(">\n  about\n  1900", "3 MAR 1901"));
+        save(&path, &change("born", None), None).unwrap();
+        save(&path, &change("died", Some("yes: \"no\"")), Some("New\r\ntext")).unwrap();
+        let after = text(dir.path(), "Ann");
         assert_eq!(
             after,
             "---\nname: Ann # hers\ntags:\n- family\nborn_in: x\nparents: [[Bob]]\ndied: \"yes: \\\"no\\\"\"\n---\n\nNew\ntext\n"
         );
-        assert_eq!(parse("Ann", &after).unwrap().0.died.as_deref(), Some("yes: \"no\""));
+        assert_eq!(open(dir.path()).unwrap().people[0].died.as_deref(), Some("yes: \"no\""));
 
         // Windows line ends stay, and a file without front matter gets some
         fs::write(&path, "---\r\nname: Ann\r\n---\r\nText\r\n").unwrap();
-        save(dir.path(), "Ann", &change("sex", Some("F")), None).unwrap();
-        assert_eq!(file(dir.path(), "Ann"), "---\r\nname: Ann\r\nsex: F\r\n---\r\nText\r\n");
+        save(&path, &change("sex", Some("F")), None).unwrap();
+        assert_eq!(text(dir.path(), "Ann"), "---\r\nname: Ann\r\nsex: F\r\n---\r\nText\r\n");
         fs::write(&path, "Just text").unwrap();
-        save(dir.path(), "Ann", &change("sex", Some("F")), None).unwrap();
-        assert_eq!(file(dir.path(), "Ann"), "---\nsex: F\n---\nJust text");
+        save(&path, &change("sex", Some("F")), None).unwrap();
+        assert_eq!(text(dir.path(), "Ann"), "---\nsex: F\n---\nJust text");
 
-        assert!(save(dir.path(), "../Ann", &change("sex", None), None).is_err());
-        assert!(save(dir.path(), "Ann", &change("parents", None), None).is_err());
+        assert!(file(dir.path(), PEOPLE, "../Ann").is_err());
     }
 
     #[test]
@@ -412,13 +505,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join(PEOPLE)).unwrap();
         let conflict = "---\nname: Ann\n<<<<<<< HEAD\nborn: 1900\n=======\nborn: 1901\n>>>>>>> other\n---\n";
-        fs::write(person_file(dir.path(), "Ann").unwrap(), conflict).unwrap();
-        fs::write(person_file(dir.path(), "Bob").unwrap(), "---\nname: [\n---\n").unwrap();
-        fs::write(
-            person_file(dir.path(), "Cid").unwrap(),
-            "---\nborn: 1930\nparents: [\"[[ann]]\", \"[[Nobody]]\"]\n---\n",
-        )
-        .unwrap();
+        fs::write(path(dir.path(), "Ann"), conflict).unwrap();
+        fs::write(path(dir.path(), "Bob"), "---\nname: [\n---\n").unwrap();
+        fs::write(path(dir.path(), "Cid"), "---\nborn: 1930\nparents: [\"[[ann]]\", \"[[Nobody]]\"]\n---\n").unwrap();
         let project = open(dir.path()).unwrap();
         assert_eq!(project.problems.len(), 3, "{:?}", project.problems);
         let cid = person(&project, "Cid");
@@ -426,8 +515,20 @@ mod tests {
             (cid.name.as_str(), cid.born.as_deref(), ids(&project, &cid.parents)),
             ("Cid", Some("1930"), vec!["Ann"])
         );
-        assert!(save(dir.path(), "Ann", &change("sex", Some("F")), None).is_err());
-        assert_eq!(file(dir.path(), "Ann"), conflict);
+        assert!(save(&path(dir.path(), "Ann"), &change("sex", Some("F")), None).is_err());
+        assert_eq!(text(dir.path(), "Ann"), conflict);
+    }
+
+    #[test]
+    fn adds_a_source() {
+        let (dir, _) = imported();
+        assert_eq!(create(dir.path(), SOURCES, "York: parish registers").unwrap(), "York parish registers 2");
+        let id = create(dir.path(), SOURCES, "Edith Marsh").unwrap();
+        assert_eq!(id, "Edith Marsh 2", "a link must not mean two files");
+        save(&file(dir.path(), SOURCES, &id).unwrap(), &change("title", Some("Letters")), Some("Text")).unwrap();
+        let project = open(dir.path()).unwrap();
+        assert_eq!(project.sources.iter().map(|s| s.title.as_str()).collect::<Vec<_>>()[0], "Letters");
+        assert_eq!(project.sources.len(), 3);
     }
 
     #[test]
@@ -436,16 +537,16 @@ mod tests {
             assert_eq!(link_target(link), "Jonas (1902)");
         }
         for front in ["partners: [[Ann]]", "partners: \"[[Ann]]\"", "partners:\n- \"[[Ann]]\"", "partners: Ann"] {
-            assert_eq!(parse("x", &format!("---\n{front}\n---\n")).unwrap().1[1], ["Ann"], "{front}");
+            assert_eq!(links(&load(front).unwrap()["partners"]), ["Ann"], "{front}");
         }
     }
 
     #[test]
-    fn pictures_stay_inside_the_project() {
+    fn attachments_stay_inside_the_project() {
         let dir = Path::new("/tree");
-        assert_eq!(picture(dir, "../media/a b.jpg"), Some(dir.join("media/a b.jpg")));
+        assert_eq!(attachment(dir, "../media/a b.jpg"), Some(dir.join("media/a b.jpg")));
         for name in ["/etc/x.png", "media/../../x.png"] {
-            assert_eq!(picture(dir, name), None);
+            assert_eq!(attachment(dir, name), None);
         }
     }
 }

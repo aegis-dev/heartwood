@@ -16,12 +16,12 @@ cargo run --release -- path/to/tree  # opens this one
 ```
 
 The first build takes some minutes. The program is the single file `target/release/heartwood`, which can be
-copied anywhere: there is nothing to install. It remembers the last folder and the colours in
-`heartwood/settings.txt` in the user's configuration folder (`%APPDATA%` on Windows).
+copied anywhere: there is nothing to install. The last folder and what you choose in Preferences are kept in
+`heartwood/settings.json` in the user's configuration folder (`%APPDATA%` on Windows).
 
 ## Start a tree
 
-Open an empty folder and import a GEDCOM file (`.ged`, or `.gdz` with pictures; versions 5.5 to 7.0).
+Choose "New project" in the menu, then import a GEDCOM file (`.ged`, or `.gdz` with pictures; versions 5.5 to 7.0).
 Email addresses, record ids and change dates are left out of the import. Everything else in
 the file ends up in the Markdown.
 
@@ -32,8 +32,9 @@ There is no export back to GEDCOM, so keep the original file.
 ```
 my-family/
   people/Jonas Petraitis.md    one file per person
-  media/Jonas Petraitis.jpg    pictures
-  About.md                     sources and other records that belong to no one person
+  sources/Kaunas 1902.md       one file per source: a register, a book, a letter, a website
+  media/Jonas Petraitis.jpg    pictures and documents
+  About.md                     everything else that belongs to no one person
 ```
 
 A person:
@@ -65,5 +66,26 @@ Anything you like, in Markdown, with links to [[Marija Jonaitė|his wife]].
 - Dates are best written as in GEDCOM (`4 MAY 1985`, `ABT 1902`, `BET 1890 AND 1899`) or as `1985-05-04`.
 - Your own properties are left alone.
 
+A source:
+
+```markdown
+---
+title: "Kaunas: births in 1902"
+author: Kaunas parish
+published: 1902
+repository: Lithuanian State Historical Archives
+url: https://example.org/kaunas-1902
+file: media/Kaunas 1902.pdf
+---
+
+Page 12, entry 48. The ink is faded.
+```
+
+To cite it, link to it from a person's text: `**Source:** [[Kaunas 1902]], page 12`. The app then shows that
+person under the source. No two files of a tree, people or sources, should have the same name.
+
 The app reads the folder again whenever its window gets the focus, so changes from git, a sync or
-another editor show up by themselves. Files it cannot read are listed under "problems" at the top.
+another editor show up by themselves. Files it cannot read are listed behind the warning sign at the bottom left.
+
+The themes Ayu, Catppuccin, Everforest, Flexoki, Gruvbox, Solarized and Tokyo Night are the work of their authors,
+as adapted by [gpui-component](https://github.com/longbridge/gpui-kit).

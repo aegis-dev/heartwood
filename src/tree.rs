@@ -342,7 +342,7 @@ impl Tree {
             .absolute()
             .size_full()
             .overflow_hidden()
-            .bg(tree_colors(cx).ground)
+            .bg(cx.theme().background)
             .children(self.bands(&shown, people, camera, cx))
             .child(self.connectors(&shown, camera, size, cx))
             .children(cards)
@@ -395,7 +395,7 @@ impl Tree {
                 .w_full()
                 .top(px(camera.at(point(0.0, y - 20.0)).y))
                 .h(px((CARD.height + 40.0) * camera.scale))
-                .bg(cx.theme().muted)
+                .bg(tree_colors(cx).band)
                 .pl(px(20.0))
                 .pt(px(2.0))
                 .text_size(px(13.5))
@@ -462,7 +462,7 @@ impl Tree {
             _ if selected => theme.primary,
             Some("M") => colors.male.into(),
             Some("F") => colors.female.into(),
-            _ => theme.background,
+            _ => theme.muted,
         };
         let marked = selected || self.line.contains(&i);
         let (ink, muted) = if selected {
@@ -491,7 +491,7 @@ impl Tree {
             .px(px(8.0 * scale))
             .rounded(px(10.0 * scale))
             .border(px(if marked { (2.0 * scale).max(1.0) } else { 1.0 }))
-            .border_color(if marked { theme.primary } else { theme.border })
+            .border_color(if marked { theme.primary } else { colors.border.into() })
             .bg(fill)
             .text_color(ink)
             .when(scale >= 0.25, |card| {
