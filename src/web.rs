@@ -90,7 +90,7 @@ fn allowed(resources: &[Resource], url: &Url) -> Result<(), String> {
     if resource.login || by_hand(url.as_str()) {
         return Err(format!(
             "{site} can only be used by the user, who signs in there or has agreed to its terms. Say exactly what to \
-             look for, and ask the user to download it and attach it with \"Read a document\"."
+             look for, and ask the user to download it and attach the files or their folder."
         ));
     }
     Ok(())
@@ -364,6 +364,20 @@ pub fn listed_scan(page: &Page, number: usize) -> Result<Option<(String, usize)>
     let url =
         Url::parse(&page.url).and_then(|base| base.join(&url)).map_err(|_| "The picture has no valid address.")?;
     Ok(Some((url.to_string(), scans.len())))
+}
+
+/// The endings of files that are read as text. Web pages are here too, as a browser saves them.
+pub const TEXTS: [&str; 8] = ["html", "htm", "txt", "md", "csv", "tsv", "ged", "json"];
+
+/// A file that the user attached, or that belongs to a source
+pub fn show_document(path: &Path, part: usize) -> Result<Vec<Shown>, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Could not read the document: {e}"))?;
+    let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    match ending.as_str() {
+        "html" | "htm" => Ok(vec![part_of(&readable(&decode(&bytes, None), None), part)]),
+        text if TEXTS.contains(&text) => Ok(vec![part_of(&decode(&bytes, None), part)]),
+        _ => show_file(&bytes, part),
+    }
 }
 
 /// A picture or a book, whatever its name says

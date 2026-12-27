@@ -27,7 +27,7 @@ pub const TASKS: [(&str, &str, About); 6] = [
     ("check", "Check the tree for mistakes", About::Everyone),
     ("verify", "Verify one person with records", About::Someone),
     ("relatives", "Find relatives of one person in records", About::Someone),
-    ("read", "Read a document that the user attached", About::Everyone),
+    ("read", "Read documents that the user attached", About::Everyone),
     ("suggest", "Suggest places to search for records", About::Everyone),
 ];
 

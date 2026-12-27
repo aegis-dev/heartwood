@@ -2,6 +2,7 @@
 
 mod agent;
 mod app;
+mod attach;
 #[cfg(test)]
 mod broken;
 mod browser;

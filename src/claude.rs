@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, channel};
 const MODEL: &str = "opus";
 const SEARCHER: &str = "sonnet";
 /// What the searcher gets: all that reads, nothing that proposes or writes
-const SEARCHER_TOOLS: [&str; 9] = [
+const SEARCHER_TOOLS: [&str; 10] = [
     "find_people",
     "read_person",
     "read_guide",
@@ -20,6 +20,7 @@ const SEARCHER_TOOLS: [&str; 9] = [
     "read_source",
     "list_resources",
     "open_page",
+    "list_documents",
     "open_document",
     "zoom",
 ];

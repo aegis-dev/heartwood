@@ -1,14 +1,14 @@
 //! Claude in the window: tasks and a chat on the left, what Claude proposes on the right.
 
-use crate::app::{App, Ask, Outcome, View};
+use crate::app::{App, Outcome, View};
+use crate::attach::Attachment;
 use crate::claude::{self, Event, Question, Status};
 use crate::dates::readable;
-use crate::project::{self, IMAGE_TYPES};
 use crate::proposals::{self, Proposal, State};
 use crate::research::{Reader, with_living};
 use crate::settings::local_dir;
+use crate::skills;
 use crate::tree::display_name;
-use crate::{import, skills, web};
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -18,13 +18,13 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
-    px,
+    AnyElement, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    PathPromptOptions, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 
 /// What Claude can be asked with one click
@@ -63,9 +63,12 @@ const TASKS: [(Task, &str, &str); 5] = [
     (
         Task::Read,
         "Read a document",
-        "Reads a photo or a scan of a record, also old handwriting, and proposes what it says.",
+        "Reads photos or scans of records, also old handwriting, and proposes what they say.",
     ),
 ];
+
+/// How many names of attached files a message has. A folder can have hundreds.
+const LISTED: usize = 50;
 
 const SETUP: &str = "https://code.claude.com/docs/en/setup";
 
@@ -144,6 +147,10 @@ pub struct Agent {
     /// Counts the questions, so that what a stopped one still says is not heard
     question: usize,
     input: Entity<TextareaState>,
+    /// What goes with the next message
+    attached: Vec<Attachment>,
+    /// The files are being looked at or copied
+    copying: bool,
     scroll: ScrollHandle,
     _subscription: Subscription,
 }
@@ -176,6 +183,8 @@ impl Agent {
             running: None,
             question: 0,
             input,
+            attached: Vec::new(),
+            copying: false,
             scroll: ScrollHandle::new(),
             _subscription: subscription,
         }
@@ -186,6 +195,7 @@ impl Agent {
         self.stop();
         self.run = None;
         (self.asks_living, self.asks_far) = (false, false);
+        self.attached.clear();
         let text = local_dir(tree).ok().and_then(|dir| fs::read_to_string(dir.join("chat.json")).ok());
         self.chat = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         self.read_proposals(tree);
@@ -239,7 +249,8 @@ fn doing(tool: &str, times: usize) -> String {
         "zoom" => ("Zoomed in on the writing", "Zoomed in on the writing"),
         "next_people" => ("Looked who comes next", "Looked who comes next"),
         "read_guide" => ("Read about the records of the region", "Read about the records of the region"),
-        "open_document" => ("Looked at the document", "Looked at the document"),
+        "list_documents" => ("Looked what is attached", "Looked what is attached"),
+        "open_document" => ("Looked at a document", "Looked at documents"),
         "suggest_resource" => ("Suggested a place to search", "Suggested places to search"),
         "Agent" => ("Sent a helper to search", "Sent helpers to search"),
         "write_note" => ("Wrote a research note", "Wrote research notes"),
@@ -268,10 +279,106 @@ impl App {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.agent.input.read(cx).value().trim().to_string();
-        if !text.is_empty() && self.agent.running.is_none() {
+        if self.agent.running.is_some() || self.agent.copying {
+            return;
+        }
+        if !self.agent.attached.is_empty() {
+            self.send_attached(text, window, cx);
+        } else if !text.is_empty() {
             self.agent.input.update(cx, |input, cx| input.set_value("", window, cx));
             self.ask(&text, &text, cx);
         }
+    }
+
+    /// Claude gets copies of the files, which can be cleared in Preferences
+    fn send_attached(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent.copying = true;
+        let (tree, attached) = (self.dir(), self.agent.attached.clone());
+        let copied = cx.background_spawn(async move {
+            let names: Result<Vec<_>, String> = attached.iter().map(|attachment| attachment.copy(&tree)).collect();
+            names.map(|names| (tree, names.concat()))
+        });
+        cx.spawn_in(window, async move |app, cx| {
+            let copied = copied.await;
+            let done = app.update_in(cx, |app, window, cx| {
+                app.agent.copying = false;
+                let (tree, names) = match copied {
+                    Ok(copied) => copied,
+                    Err(e) => return app.report(Err(e), window, cx),
+                };
+                if tree != app.dir() {
+                    return;
+                }
+                let labels: Vec<String> = app.agent.attached.drain(..).map(|attachment| attachment.label).collect();
+                let labels = labels.join(", ");
+                app.agent.input.update(cx, |input, cx| input.set_value("", window, cx));
+                let mut list = names.iter().take(LISTED).cloned().collect::<Vec<_>>().join("\n");
+                if names.len() > LISTED {
+                    list += &format!("\nand {} more, which `list_documents` has", names.len() - LISTED);
+                }
+                if text.is_empty() {
+                    app.ask_with(&format!("Read {labels}"), "read", &format!("The documents:\n{list}"), cx);
+                } else {
+                    let whole = format!("{text}\n\nThe user attached, for `open_document`:\n{list}");
+                    app.ask(&format!("{text}\n\nAttached: {labels}"), &whole, cx);
+                }
+            });
+            done.ok(); // the window was closed
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Asks for files or a folder: the system has no window for both
+    fn choose_attached(&mut self, directories: bool, send: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let options = PathPromptOptions { files: !directories, directories, multiple: true, prompt: None };
+        let answer = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |app, cx| {
+            let Ok(answer) = answer.await else { return };
+            let done = app.update_in(cx, |app, window, cx| match answer {
+                Ok(paths) => app.attach_files(paths.unwrap_or_default(), send, window, cx),
+                Err(e) => app.report(Err(e.to_string()), window, cx),
+            });
+            done.ok(); // the window was closed
+        })
+        .detach();
+    }
+
+    /// Puts files and folders with the next message, or sends them at once
+    fn attach_files(&mut self, paths: Vec<PathBuf>, send: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.agent.copying {
+            return;
+        }
+        self.agent.copying = true;
+        let tree = self.dir();
+        let found = cx.background_spawn(async move { paths.iter().map(|path| Attachment::new(path)).collect() });
+        cx.spawn_in(window, async move |app, cx| {
+            let found: Vec<Result<Attachment, String>> = found.await;
+            let done = app.update_in(cx, |app, window, cx| {
+                app.agent.copying = false;
+                if tree != app.dir() {
+                    return;
+                }
+                let mut whole = true;
+                for found in found {
+                    match found {
+                        Ok(new) if app.agent.attached.contains(&new) => {}
+                        Ok(new) => app.agent.attached.push(new),
+                        Err(e) => {
+                            whole = false;
+                            app.report(Err(e), window, cx);
+                        }
+                    }
+                }
+                if send && whole {
+                    app.send(window, cx);
+                }
+                cx.notify();
+            });
+            done.ok(); // the window was closed
+        })
+        .detach();
+        cx.notify();
     }
 
     fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
@@ -283,7 +390,7 @@ impl App {
             }
             Task::Verify | Task::Relatives => self.start_search(task, window, cx),
             Task::Read => {
-                self.choose(Ask::File, window, cx, |app, file, _, cx| app.read_document(file, cx));
+                self.choose_attached(false, true, window, cx);
                 Ok(())
             }
         };
@@ -379,20 +486,6 @@ impl App {
         };
         let about = format!("The person: [[{}]]", person.id);
         self.ask_with(&format!("{what} {}", display_name(&person)), skill, &about, cx);
-        Ok(())
-    }
-
-    /// Claude gets a copy of the file, which can be cleared in Preferences
-    fn read_document(&mut self, file: &Path, cx: &mut Context<Self>) -> Outcome {
-        let ending = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if !["pdf", "djvu", "djv"].contains(&&*ending) && !IMAGE_TYPES.contains(&ending.as_str()) {
-            return Err(format!("Claude can read PDF and DjVu files and pictures ({}).", IMAGE_TYPES.join(", ")));
-        }
-        let name = project::file_name(&file.file_stem().unwrap_or_default().to_string_lossy());
-        let name =
-            import::add_file_as(&web::documents_dir(&self.dir())?, &name, &format!(".{ending}"), import::open(file)?)?;
-        let about = format!("The document: {name}");
-        self.ask_with(&format!("Read {name}"), "read", &about, cx);
         Ok(())
     }
 
@@ -554,15 +647,21 @@ impl App {
             .flex_1()
             .min_h_0()
             .child(div().id("chat").size_full().track_scroll(scroll).overflow_y_scroll().child(page));
+        let over = cx.theme().drop_target;
         div()
             .size_full()
             .flex()
             .child(
                 div()
+                    .id("conversation")
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .v_flex()
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(over))
+                    .on_drop(cx.listener(|app, files: &ExternalPaths, window, cx| {
+                        app.attach_files(files.paths().to_vec(), false, window, cx);
+                    }))
                     .child(chat.vertical_scrollbar(scroll))
                     .when(ready || !empty, |column| column.child(self.composer(cx))),
             )
@@ -773,13 +872,28 @@ impl App {
             stop.on_click(cx.listener(|app, _, _, cx| app.stop_claude(cx)))
         } else {
             let send = Button::new("send").primary().icon(Icon::new(IconName::ArrowUp)).tooltip("Send");
-            let send = send.disabled(agent.status != Status::Ready);
+            let send = send.loading(agent.copying).disabled(agent.status != Status::Ready || agent.copying);
             send.on_click(cx.listener(|app, _, window, cx| app.send(window, cx)))
         };
         let fresh = (!agent.chat.items.is_empty()).then(|| {
             let fresh = Button::new("new-chat").ghost().small().label("New chat");
             fresh.on_click(cx.listener(|app, _, _, cx| app.new_chat(cx)))
         });
+        let attach = [("attach-files", "Attach files", false), ("attach-folder", "Attach a folder", true)];
+        let attach = attach.map(|(id, label, folder)| {
+            let button = Button::new(id).ghost().small().label(label).disabled(agent.copying);
+            button.on_click(cx.listener(move |app, _, window, cx| app.choose_attached(folder, false, window, cx)))
+        });
+        let attached = agent.attached.iter().enumerate().map(|(i, attachment)| {
+            let button =
+                Button::new(SharedString::from(format!("attached {i}"))).small().label(attachment.label.clone());
+            let button = button.icon(Icon::new(IconName::Close)).tooltip("Do not attach this").disabled(agent.copying);
+            button.on_click(cx.listener(move |app, _, _, cx| {
+                app.agent.attached.remove(i);
+                cx.notify();
+            }))
+        });
+        let attached: Vec<_> = attached.collect();
         // the tasks stay at hand in a chat
         let idle = agent.running.is_none() && agent.status == Status::Ready && !agent.chat.items.is_empty();
         let person = self.inspected().is_some();
@@ -800,10 +914,12 @@ impl App {
             .max_w(px(760.0))
             .mx_auto()
             .px_8()
+            .pt_2()
             .pb_4()
             .v_flex()
             .gap_2()
             .when(!tasks.is_empty(), |column| column.child(div().flex().flex_wrap().gap_2().children(tasks)))
+            .when(!attached.is_empty(), |column| column.child(div().flex().flex_wrap().gap_2().children(attached)))
             .child(
                 div()
                     .flex()
@@ -812,7 +928,7 @@ impl App {
                     .child(div().flex_1().min_w_0().id("message").child(field))
                     .child(button),
             )
-            .child(div().h_flex().justify_between().child(living).children(fresh))
+            .child(div().h_flex().gap_2().child(living).child(div().flex_1()).children(attach).children(fresh))
     }
 
     fn proposal_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -999,8 +1115,8 @@ mod tests {
     use crate::app::tests::Test;
     use crate::import;
     use crate::proposals::{Evidence, Fact};
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{FileDropEvent, PlatformInput, TestAppContext};
 
     #[gpui_kit::test]
     async fn decide_about_a_proposal(cx: &mut TestAppContext) {
@@ -1158,5 +1274,36 @@ mod tests {
                 assert!(app.agent.run.is_none() && app.agent.chat.done.len() == 1);
             })
         });
+    }
+
+    #[gpui_kit::test]
+    async fn drop_files_on_the_chat(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        import::import(&tree, Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
+        let mut test = Test::start(&tree, cx).await;
+        let app = test.app.clone();
+        test.act(|_, cx| app.update(cx, |app, _| app.agent.status = Status::Ready));
+        test.act(|window, cx| window.click("Claude", cx));
+        let files = ["Grave.jpg", "Letter.txt", "Setup.exe"].map(|name| dir.path().join(name));
+        for file in &files {
+            fs::write(file, "x").unwrap();
+        }
+        let position = test.act(|window, _| window.find("attach-files").bounds().center());
+        let paths = ExternalPaths(files.into_iter().collect());
+        test.act(|window, cx| {
+            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
+            window.render_frame(cx);
+            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+        });
+        test.act(|window, _| assert!(window.try_find("attached 2").is_none(), "not a program"));
+        test.act(|window, cx| window.click("attached 0", cx));
+        let documents = crate::web::documents_dir(&tree).unwrap();
+        assert!(!documents.exists(), "copied only when it is sent");
+        test.act(|window, cx| window.click("send", cx)); // no Claude in tests
+        test.act(|window, _| assert!(window.try_find("attached 0").is_none()));
+        assert_eq!(crate::mcp::documents(&tree), ["Letter.txt"]);
+        let asked = app.read_with(&test.cx, |app, _| app.agent.chat.items[0].text.clone());
+        assert_eq!(asked, "Read Letter.txt");
     }
 }

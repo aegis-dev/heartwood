@@ -153,8 +153,15 @@ fn tools() -> Value {
                 "again": {"type": "boolean", "description": "Fetch it anew instead of taking the kept one"}})
         ),
         tool(
+            "list_documents",
+            "The names of the files that the user attached, now or earlier. With words, only those that have all of them.",
+            &[],
+            json!({"words": {"type": "string"}})
+        ),
+        tool(
             "open_document",
-            "Open a picture or a scanned PDF or DjVu book that the user attached, or the file of a source.",
+            "Open what the user attached, or the file of a source: a picture, a scanned PDF or DjVu book, a saved web \
+            page or a text.",
             &["name"],
             json!({"name": {"type": "string"}, "part": part})
         ),
@@ -293,8 +300,7 @@ impl Server {
             }
             "open_document" => {
                 let path = self.document(&reader, text(input, "name"))?;
-                let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the document: {e}"))?;
-                web::show_file(&bytes, part(input))
+                web::show_document(&path, part(input))
             }
             "zoom" => {
                 let path = match text(input, "url") {
@@ -322,7 +328,7 @@ impl Server {
             let file = crate::import::percent_decode(file);
             return project::attachment(&self.tree, &file).ok_or("This file is not in the tree.".into());
         }
-        Err(format!("There is no document \"{name}\". Attached are: {}.", attached.join(", ")))
+        Err(format!("There is no document \"{name}\". `list_documents` has the names of what is attached."))
     }
 
     /// The tools that answer with a text
@@ -340,6 +346,12 @@ impl Server {
                 guide.map(|(_, _, text)| text.to_string()).ok_or("There is no such guide.".into())
             }
             "list_sources" => Ok(reader.sources()),
+            "list_documents" => {
+                let words = text(input, "words").to_lowercase();
+                let mut names = documents(&self.tree);
+                names.retain(|name| words.split_whitespace().all(|word| name.to_lowercase().contains(word)));
+                Ok(if names.is_empty() { "There are none.".into() } else { names.join("\n") })
+            }
             "read_source" => reader.source(text(input, "id")),
             "list_resources" => reader.resources(),
             "suggest_resource" => self.keep(&new_resource(reader, input)?),
@@ -743,6 +755,12 @@ mod tests {
         assert!(call(&server, "propose", buried).1);
         proposals::accept(tree, proposals::list(tree).remove(2)).unwrap();
         assert!(std::fs::read(tree.join("media/Burials.jpg")).unwrap().starts_with(b"\xff\xd8"));
+
+        // a page as a browser saves it
+        std::fs::write(web::documents_dir(tree).unwrap().join("Page.html"), "<p>Edith <b>Marsh</b>").unwrap();
+        assert_eq!(call(&server, "list_documents", json!({})).0, "Book.djvu\nPage.html");
+        assert_eq!(call(&server, "list_documents", json!({"words": "book"})).0, "Book.djvu");
+        assert!(call(&server, "open_document", json!({"name": "Page.html"})).0.contains("Marsh"));
 
         assert!(call(&server, "read_source", json!({"id": "Hull 1926"})).0.contains("file: media/Hull 1926.jpg"));
         assert!(call(&server, "open_document", json!({"name": "media/Hull 1926.jpg"})).1);

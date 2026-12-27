@@ -59,6 +59,9 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
 - What it finds about a life, such as work, homes, estate, property and photos, goes under `## Life events` in the
   person's file, each with its source.
 - "Read a document" reads a photo, a scan, or a page of a scanned PDF or DjVu book. You can also just ask something.
+- When Claude asks for something that only you can download, attach it below the chat: files, a whole folder with its
+  subfolders, or drop them on the chat. It reads PDF and DjVu scans, pictures, saved web pages and texts. They are copied
+  when you send the message, and stay at hand for later questions.
 - Claude changes nothing. It proposes changes, each with its reason and its evidence, and you accept or reject them
   one by one. An accepted one can be undone as long as nobody has edited the files since.
 - What Claude reads is sent to Anthropic. People who may be alive (no death, and born less than 110 years ago or at an
@@ -69,7 +72,7 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
   `robots.txt` and waits between pages. A page that
   works only with scripts is opened in the Edge or Chrome of the computer, without a window and without your sign-ins.
   Sites that forbid AI, such as metrikai.lt, stay closed. Sites that need an account or forbid programs, such as FamilySearch, are for you
-  to open: download the page and let Claude read it.
+  to open: download the page and attach it.
 - Claude Code gets no other tools here: no shell, no files.
 - What Claude looked at is kept on the computer, so that nothing is fetched twice. Preferences, "Storage", shows how much
   it is and clears it. A scan that proves an accepted fact is copied into the tree, and of a
