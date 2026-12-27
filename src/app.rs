@@ -196,7 +196,19 @@ impl App {
     fn import(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let dir = self.dir();
         import::import(&dir, file)?;
-        self.open(&dir, window, cx)
+        self.open(&dir, window, cx)?;
+        let app = cx.entity().downgrade();
+        let next =
+            Notification::success("The tree is imported. Next, Claude can verify it with you, person by person.");
+        let next = next.autohide(false).action(move |_, _, cx| {
+            let app = app.clone();
+            Button::new("verify-next").primary().label("Show me").on_click(cx.listener(move |this, _, window, cx| {
+                this.dismiss(window, cx);
+                app.update(cx, |app, cx| app.show(View::Agent, window, cx)).ok();
+            }))
+        });
+        window.push_notification(next, cx);
+        Ok(())
     }
 
     pub fn dir(&self) -> PathBuf {

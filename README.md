@@ -45,9 +45,16 @@ Click someone to open them in the panel on the right.
 The third view on the left lets Claude check the tree and search for records. You need [Claude Code](https://code.claude.com/docs/en/setup)
 on the computer, signed in with your own Claude account. Heartwood starts it and never sees the account.
 
+- "Verify the tree" is the first thing to do after an import. Claude goes through the tree one person at a time, from the
+  first ancestors who have died, and stops every few people to ask whether to go on. Whether to include relatives who
+  may be alive is your choice.
 - "Check the tree" looks for impossible dates, people who are in the tree twice and facts without a source.
 - "Verify" and "Find relatives" search for the records of one person. Click the person in the tree, then the robot above
-  the name. Claude knows how registers of Lithuania and its neighbours were kept, in Latin, Polish and Russian.
+  the name.
+- Claude reads handwriting from enlarged slices of the picture, at least three times as large as the page is shown, and
+  names letter by letter. For records of Lithuania and its neighbours it has a guide to the languages, names and archives.
+- What it finds about a life, such as work, homes, estate, property and photos, goes under `## Life events` in the
+  person's file, each with its source.
 - "Read a document" reads a photo, a scan or a scanned PDF of a record. You can also just ask something.
 - Claude changes nothing. It proposes changes, each with its reason and its evidence, and you accept or reject them
   one by one. An accepted one can be undone as long as nobody has edited the files since.

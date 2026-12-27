@@ -5,6 +5,7 @@ use crate::project::Resource;
 use crate::research::hash;
 use crate::settings::local_dir;
 use encoding_rs::Encoding;
+use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader, Limits};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,10 @@ const LARGEST_FILE: u64 = 80 << 20;
 /// Characters of a text and pixels of a picture that Claude gets at once
 const PART: usize = 30_000;
 const VIEW: u32 = 1568;
+/// Handwriting is read at least this much larger than the whole page is shown
+const LEAST_ZOOM: f32 = 3.0;
+/// How many slices of a picture are shown at once
+const SLICES: usize = 6;
 
 /// Sites whose terms forbid programs to fetch pages. The user can download from them and attach the file.
 const BY_HAND: [&str; 5] = ["familysearch.org", "ancestry.com", "myheritage.com", "geni.com", "findagrave.com"];
@@ -292,35 +297,96 @@ impl Robots {
 
 // ---------- what Claude is shown ----------
 
-/// Which part of something large: parts of a text and pages of a PDF count from 1, and an area of a picture is
-/// left, top, right and bottom in percent
-#[derive(Default)]
-pub struct Part {
-    pub number: usize,
-    pub area: Option<[f32; 4]>,
-}
-
-pub fn show(page: &Page, part: &Part) -> Result<Vec<Shown>, String> {
+/// Texts have parts and PDFs have pages, which count from 1
+pub fn show(page: &Page, part: usize) -> Result<Vec<Shown>, String> {
     let bytes = fs::read(&page.body).map_err(|e| format!("Could not read the page: {e}"))?;
     match page.kind.as_str() {
         "text/html" | "application/xhtml+xml" => {
             let html = decode(&bytes, page.charset.as_deref());
-            Ok(vec![part_of(&readable(&html, Url::parse(&page.url).ok().as_ref()), part.number)])
+            let text = readable(&html, Url::parse(&page.url).ok().as_ref());
+            if text.chars().count() < 200 && html.contains("<script") {
+                let empty = "This page shows its content only with scripts, which Heartwood does not run. Only the user \
+                             can use it, in a browser: tell them what to look for, and to attach what they find.";
+                return Ok(vec![Shown::Text(format!("{text}\n\n{empty}"))]);
+            }
+            Ok(vec![part_of(&text, part)])
         }
         kind if kind.starts_with("text/") || kind == "application/json" => {
-            Ok(vec![part_of(&decode(&bytes, page.charset.as_deref()), part.number)])
+            Ok(vec![part_of(&decode(&bytes, page.charset.as_deref()), part)])
         }
         _ => show_file(&bytes, part),
     }
 }
 
 /// A picture or a PDF, whatever its name says
-pub fn show_file(bytes: &[u8], part: &Part) -> Result<Vec<Shown>, String> {
+pub fn show_file(bytes: &[u8], part: usize) -> Result<Vec<Shown>, String> {
+    let (mut about, mut picture) = decoded(bytes, part)?;
+    if picture.width().max(picture.height()) > VIEW {
+        picture = picture.resize(VIEW, VIEW, FilterType::Triangle);
+        about += " It is shown smaller than it is.";
+    }
+    Ok(vec![Shown::Text(about + " Use `zoom` to read writing in it."), Shown::Picture(jpeg_of(&picture)?)])
+}
+
+/// What to look at closely
+pub struct Zoom {
+    pub part: usize,
+    /// Left, top, right and bottom in percent
+    pub area: [f32; 4],
+    /// How much larger than the whole picture is shown
+    pub times: f32,
+    /// The first slice to show, from 1
+    pub from: usize,
+}
+
+/// Cuts an area into enlarged slices, in the order of reading. They overlap, so that every word is whole in one.
+pub fn zoom(bytes: &[u8], zoom: &Zoom) -> Result<Vec<Shown>, String> {
+    let (about, picture) = decoded(bytes, zoom.part)?;
+    let (width, height) = (picture.width() as f32, picture.height() as f32);
+    let [left, top, right, bottom] = zoom.area.map(|percent| percent.clamp(0.0, 100.0) / 100.0);
+    let (left, top, right, bottom) = (left * width, top * height, right * width, bottom * height);
+    if right - left < 10.0 || bottom - top < 10.0 {
+        return Err("The area is left, top, right and bottom in percent, and this one is empty.".into());
+    }
+    let times = zoom.times.clamp(LEAST_ZOOM, 10.0);
+    let scale = times * (VIEW as f32 / width.max(height)).min(1.0);
+    // where slices of this size begin
+    let cut = |from: f32, to: f32, size: f32| -> Vec<(f32, f32)> {
+        let size = size.min(to - from);
+        let count = ((to - from - size) / (size * 0.85)).ceil() as usize + 1;
+        let step = if count > 1 { (to - from - size) / (count - 1) as f32 } else { 0.0 };
+        (0..count).map(|i| (from + step * i as f32, size)).collect()
+    };
+    let (columns, rows) = (cut(left, right, VIEW as f32 / scale), cut(top, bottom, VIEW as f32 / 2.0 / scale));
+    let slices: Vec<_> = rows.iter().flat_map(|y| columns.iter().map(move |x| (*x, *y))).collect();
+    let (count, first) = (slices.len(), zoom.from.max(1));
+    if first > count {
+        return Err(format!("This area has only {count} slices."));
+    }
+    let last = count.min(first + SLICES - 1);
+    let mut shown = vec![Shown::Text(format!("{about} Enlarged {times} times, slices {first} to {last} of {count}."))];
+    for (number, ((x, w), (y, h))) in (1..).zip(slices).skip(first - 1).take(SLICES) {
+        let slice = picture.crop_imm(x as u32, y as u32, w.ceil() as u32, h.ceil() as u32);
+        let size = |length: u32| ((length as f32 * scale) as u32).clamp(1, VIEW);
+        let slice = slice.resize_exact(size(slice.width()), size(slice.height()), FilterType::CatmullRom);
+        let place = [x / width, y / height, (x + w) / width, (y + h) / height].map(|part| (part * 100.0).round());
+        shown.push(Shown::Text(format!("Slice {number}, area {place:?}:")));
+        shown.push(Shown::Picture(jpeg_of(&slice)?));
+    }
+    if last < count {
+        shown.push(Shown::Text(format!("For the rest, call this again with from: {}, or a smaller area.", last + 1)));
+    }
+    Ok(shown)
+}
+
+/// The picture in a file, or on a page of a PDF, and what there is to say about it
+fn decoded(bytes: &[u8], part: usize) -> Result<(String, DynamicImage), String> {
     if bytes.starts_with(b"AT&TFORM") {
         return Err(DJVU.into());
     }
     if !bytes.starts_with(b"%PDF") {
-        return picture(bytes, part.area);
+        let picture = picture(bytes)?;
+        return Ok((format!("The picture is {} × {}.", picture.width(), picture.height()), picture));
     }
     let scans = scans(bytes);
     if scans.is_empty() {
@@ -328,11 +394,11 @@ pub fn show_file(bytes: &[u8], part: &Part) -> Result<Vec<Shown>, String> {
                     matters as a picture and attach that."
             .into());
     }
-    let number = part.number.max(1);
+    let number = part.max(1);
     let scan = scans.get(number - 1).ok_or_else(|| format!("This PDF has only {} pictures.", scans.len()))?;
-    let mut shown = vec![Shown::Text(format!("Picture {number} of {} in the PDF, usually one a page.", scans.len()))];
-    shown.extend(picture(scan, part.area)?);
-    Ok(shown)
+    let picture = picture(scan)?;
+    let (count, width, height) = (scans.len(), picture.width(), picture.height());
+    Ok((format!("Picture {number} of {count} in the PDF, usually one a page. It is {width} × {height}."), picture))
 }
 
 /// The photographs in a PDF, in the order of the file: scanned books are one JPEG a page, stored as it is
@@ -345,34 +411,21 @@ fn scans(pdf: &[u8]) -> Vec<&[u8]> {
     scans.filter(|scan| scan.len() > 20_000).collect() // not a logo
 }
 
-fn picture(bytes: &[u8], area: Option<[f32; 4]>) -> Result<Vec<Shown>, String> {
+fn picture(bytes: &[u8]) -> Result<DynamicImage, String> {
     let unreadable = "This is neither a page, a picture nor a PDF that can be shown. Ask the user to look at it, or to \
                       attach it as a picture.";
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(1 << 30);
     reader.limits(limits);
-    let mut picture = reader.decode().map_err(|_| unreadable)?;
-    let (width, height) = (picture.width(), picture.height());
-    let mut about = format!("The picture is {width} × {height}.");
-    if let Some([left, top, right, bottom]) = area {
-        let place = |percent: f32, size: u32| (percent.clamp(0.0, 100.0) / 100.0 * size as f32) as u32;
-        let (x, y) = (place(left, width), place(top, height));
-        let (w, h) = (place(right, width).saturating_sub(x), place(bottom, height).saturating_sub(y));
-        if w < 10 || h < 10 {
-            return Err("The area is left, top, right and bottom in percent, and this one is empty.".into());
-        }
-        picture = picture.crop_imm(x, y, w, h);
-        about += &format!(" This is the area {left}, {top}, {right}, {bottom} (percent).");
-    }
-    if picture.width().max(picture.height()) > VIEW {
-        picture = picture.resize(VIEW, VIEW, image::imageops::FilterType::Triangle);
-        about += " It is shown smaller. Give an area to read small writing.";
-    }
+    reader.decode().map_err(|_| unreadable.into())
+}
+
+fn jpeg_of(picture: &DynamicImage) -> Result<Vec<u8>, String> {
     let mut jpeg = Vec::new();
-    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82);
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85);
     DynamicImage::from(picture.to_rgb8()).write_with_encoder(encoder).map_err(|e| e.to_string())?;
-    Ok(vec![Shown::Text(about), Shown::Picture(jpeg)])
+    Ok(jpeg)
 }
 
 fn part_of(text: &str, number: usize) -> Shown {
@@ -568,7 +621,7 @@ pub mod tests {
         let open = |path: &str| open(dir.path(), &resources, &format!("{site}{path}"), false);
         for _ in 0..2 {
             let page = open("/").unwrap();
-            let [Shown::Text(text)] = &show(&page, &Part::default()).unwrap()[..] else { panic!() };
+            let [Shown::Text(text)] = &show(&page, 1).unwrap()[..] else { panic!() };
             assert_eq!(text, "Šilalė");
         }
         assert_eq!(*asked.lock().unwrap(), ["/robots.txt", "/"], "the second time from the cache");
@@ -628,22 +681,32 @@ pub mod tests {
     #[test]
     fn pictures_and_scanned_books() {
         let scan = jpeg(2400, 1200);
-        let area = Part { number: 2, area: Some([50.0, 0.0, 100.0, 50.0]) };
         let mut pdf = b"%PDF-1.4\n1 0 obj <</Filter /DCTDecode>> stream\n".to_vec();
         for _ in 0..2 {
             pdf.extend(&scan);
             pdf.extend(b"\nendstream endobj 2 0 obj <<>> stream\r\n");
         }
-        let shown = show_file(&pdf, &area).unwrap();
-        let [Shown::Text(count), Shown::Text(about), Shown::Picture(picture)] = &shown[..] else { panic!() };
-        assert!(count.contains("2 of 2") && about.contains("2400 × 1200"), "{count} {about}");
-        let picture = image::load_from_memory(picture).unwrap();
-        assert_eq!((picture.width(), picture.height()), (1200, 600));
-        let whole = show_file(&scan, &Part::default()).unwrap();
-        let Shown::Picture(whole) = &whole[1] else { panic!() };
+        let [Shown::Text(about), Shown::Picture(whole)] = &show_file(&pdf, 2).unwrap()[..] else { panic!() };
+        assert!(about.contains("2 of 2") && about.contains("2400 × 1200"), "{about}");
         assert_eq!(image::load_from_memory(whole).unwrap().width(), VIEW);
-        assert!(show_file(b"%PDF-1.4 text only", &Part::default()).is_err());
-        assert!(show_file(b"AT&TFORM", &Part::default()).is_err());
-        assert!(show_file(&pdf, &Part { number: 3, area: None }).is_err());
+        assert!(show_file(b"%PDF-1.4 text only", 1).is_err());
+        assert!(show_file(b"AT&TFORM", 1).is_err());
+        assert!(show_file(&pdf, 3).is_err());
+
+        let slices = |area: [f32; 4], times: f32, from: usize| {
+            let shown = zoom(&pdf, &Zoom { part: 1, area, times, from })?;
+            let pictures = shown.iter().filter_map(|shown| match shown {
+                Shown::Picture(jpeg) => image::load_from_memory(jpeg).ok().map(|p| (p.width(), p.height())),
+                Shown::Text(_) => None,
+            });
+            Ok::<_, String>(pictures.collect::<Vec<_>>())
+        };
+        // the whole is shown 1568 wide, so a fifth of it is 314, and three times that
+        assert_eq!(slices([0.0, 0.0, 20.0, 20.0], 1.0, 1).unwrap(), [(940, 470)]);
+        let all = [0.0, 0.0, 100.0, 100.0];
+        assert_eq!(slices(all, 3.0, 1).unwrap().len(), SLICES);
+        assert_eq!(slices(all, 3.0, 13).unwrap().len(), 4, "4 columns and 4 rows");
+        assert!(slices(all, 3.0, 17).is_err());
+        assert!(slices([50.0, 0.0, 50.0, 100.0], 3.0, 1).is_err());
     }
 }

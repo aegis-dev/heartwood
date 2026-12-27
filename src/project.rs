@@ -219,8 +219,11 @@ fn linked(text: &str) -> impl Iterator<Item = String> {
 /// The heading over what shows that a person's facts are right
 pub const EVIDENCE: &str = "## Evidence";
 
-/// Where the text under that heading is, up to the next one of its size
-fn evidence_place(text: &str) -> Option<Range<usize>> {
+/// The heading over the events of a life, as an import writes them
+pub const LIFE: &str = "## Life events";
+
+/// Where the text under a heading is, up to the next one of its size
+fn section(text: &str, heading: &str) -> Option<Range<usize>> {
     let mut found: Option<Range<usize>> = None;
     let mut at = 0;
     for line in text.split_inclusive('\n') {
@@ -228,7 +231,7 @@ fn evidence_place(text: &str) -> Option<Range<usize>> {
         match &mut found {
             Some(_) if line.starts_with("# ") || line.starts_with("## ") => break,
             Some(place) => place.end = end,
-            None if line.trim_end() == EVIDENCE => found = Some(end..end),
+            None if line.trim_end() == heading => found = Some(end..end),
             None => {}
         }
         at = end;
@@ -237,7 +240,7 @@ fn evidence_place(text: &str) -> Option<Range<usize>> {
 }
 
 fn evidence(text: &str) -> &str {
-    evidence_place(text).map_or("", |place| &text[place])
+    section(text, EVIDENCE).map_or("", |place| &text[place])
 }
 
 /// Has a text what a verified person needs, a source under the heading?
@@ -245,16 +248,16 @@ pub fn has_evidence(text: &str, sources: &[Source]) -> bool {
     linked(evidence(text)).any(|link| sources.iter().any(|s| key(&s.id) == key(&link)))
 }
 
-/// Adds lines to the evidence in a person's file
-pub fn add_evidence(path: &Path, lines: &[String]) -> Result<(), String> {
+/// Adds lines to the list under a heading in a person's file
+pub fn add_lines(path: &Path, heading: &str, lines: &[String]) -> Result<(), String> {
     let text = edited(path, &[], |front, body| {
         let mut body = body.to_string();
         let list: String = lines.iter().map(|line| format!("- {line}\n")).collect();
-        match evidence_place(&body) {
+        match section(&body, heading) {
             Some(place) => {
                 let (before, after) = body.split_at(place.start + body[place].trim_end().len());
                 let (before, after) = (before.trim_end(), after.trim_start_matches('\n'));
-                let gap = if before.ends_with(EVIDENCE) { "\n\n" } else { "\n" };
+                let gap = if before.ends_with(heading) { "\n\n" } else { "\n" };
                 let next = if after.is_empty() { "" } else { "\n" };
                 body = format!("{before}{gap}{list}{next}{after}");
             }
@@ -267,7 +270,7 @@ pub fn add_evidence(path: &Path, lines: &[String]) -> Result<(), String> {
                     _ if body.ends_with('\n') => "\n",
                     _ => "\n\n",
                 };
-                body = format!("{body}{gap}{EVIDENCE}\n\n{list}");
+                body = format!("{body}{gap}{heading}\n\n{list}");
             }
         }
         Ok((front.to_string(), body))
@@ -731,8 +734,8 @@ mod tests {
         save(&rose, &change("verified", Some("2026-12-27")), Some("Text\n\n## Evidence\n\n## More")).unwrap();
         assert!(!is_verified());
         assert!(open(dir).unwrap().problems[0].contains("links to no source"));
-        add_evidence(&rose, &[format!("Born: [[{source}]]")]).unwrap();
-        add_evidence(&rose, &["Name: the same".into()]).unwrap();
+        add_lines(&rose, EVIDENCE, &[format!("Born: [[{source}]]")]).unwrap();
+        add_lines(&rose, EVIDENCE, &["Name: the same".into()]).unwrap();
         let written = format!("Text\n\n## Evidence\n\n- Born: [[{source}]]\n- Name: the same\n\n## More\n");
         assert!(text(dir, "Rose Oakley").ends_with(&written), "{}", text(dir, "Rose Oakley"));
         assert!(is_verified());
@@ -747,7 +750,7 @@ mod tests {
         assert!(!is_verified());
         let vera = path(dir, "Vera Holt");
         save(&vera, &vec![], Some("")).unwrap();
-        add_evidence(&vera, &["x".into()]).unwrap();
+        add_lines(&vera, EVIDENCE, &["x".into()]).unwrap();
         assert!(text(dir, "Vera Holt").ends_with("---\n\n## Evidence\n\n- x\n"));
     }
 

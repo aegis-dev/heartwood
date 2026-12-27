@@ -18,6 +18,8 @@ const YOUNGEST_PARENT: i32 = 13;
 pub struct Reader {
     pub project: Project,
     kin: Kin,
+    /// Who may be alive
+    alive: Vec<bool>,
     /// Who is not to be named
     hidden: Vec<bool>,
 }
@@ -76,11 +78,9 @@ impl Reader {
     pub fn open(dir: &Path, show_living: bool) -> Result<Self, String> {
         let project = project::open(dir)?;
         let kin = Kin::new(&project.people, |_| true);
-        let mut hidden = living(&project.people, this_year());
-        if show_living {
-            hidden.fill(false);
-        }
-        Ok(Reader { project, kin, hidden })
+        let alive = living(&project.people, this_year());
+        let hidden = if show_living { vec![false; alive.len()] } else { alive.clone() };
+        Ok(Reader { project, kin, alive, hidden })
     }
 
     fn people(&self) -> &[Person] {
@@ -141,6 +141,58 @@ impl Reader {
             if project::key(&p.id) == project::key(&p.name) { String::new() } else { format!(", {}", display_name(p)) };
         let years = Some(years(p)).filter(|y| !y.is_empty()).map(|y| format!(" ({y})")).unwrap_or_default();
         format!("[[{}]]{name}{years}{}", p.id, if p.verified { ", verified" } else { "" })
+    }
+
+    pub fn hides_someone(&self) -> bool {
+        self.hidden.contains(&true)
+    }
+
+    /// Who is not verified yet, with the generations above the one who was named, or above the youngest. First come
+    /// their ancestors, generation by generation, then the others from the latest birth to the earliest.
+    pub fn next(&self, from: Option<usize>) -> Vec<(usize, Option<usize>)> {
+        let people = self.people();
+        let mut above: Vec<Option<usize>> = vec![None; people.len()];
+        let mut line: Vec<usize> = match from {
+            Some(i) => vec![i],
+            None if self.alive.contains(&true) => (0..people.len()).filter(|i| self.alive[*i]).collect(),
+            None => (0..people.len()).filter(|i| self.kin.children(*i).is_empty()).collect(),
+        };
+        line.iter().for_each(|i| above[*i] = Some(0));
+        let mut at = 0;
+        while let Some(&i) = line.get(at) {
+            for &parent in &people[i].parents {
+                if above[parent].is_none() {
+                    above[parent] = above[i].map(|above| above + 1);
+                    line.push(parent);
+                }
+            }
+            at += 1;
+        }
+        let mut others: Vec<usize> = (0..people.len()).filter(|i| above[*i].is_none()).collect();
+        others.sort_by_key(|i| std::cmp::Reverse(people[*i].born.as_deref().and_then(year_of)));
+        let open = line.into_iter().chain(others).filter(|i| !self.hidden[*i] && !people[*i].verified);
+        open.map(|i| (i, above[i])).collect()
+    }
+
+    /// The same for the agent, who learns whom it has worked on
+    pub fn next_people(&self, from: &str, proposed: &[String]) -> Result<String, String> {
+        let from = if from.is_empty() { None } else { Some(self.find(from)?) };
+        let notes = self.note_files().iter().filter_map(|path| project::note(path).ok()).collect::<Vec<_>>().concat();
+        let next = self.next(from);
+        let lines = next.iter().take(12).map(|(i, above)| {
+            let id = &self.people()[*i].id;
+            let above = above.filter(|above| *above > 0).map(|n| format!(", {n} generations up")).unwrap_or_default();
+            let proposed = if proposed.contains(id) { ", has proposals" } else { "" };
+            let noted = if notes.contains(&format!("[[{id}]]")) { ", is in the research notes" } else { "" };
+            format!("{}{above}{proposed}{noted}", self.line(*i))
+        });
+        let lines: Vec<String> = lines.collect();
+        let hidden = self.hidden.iter().filter(|hidden| **hidden).count();
+        Ok(format!(
+            "{} people are not verified, {hidden} more may be alive and are hidden. Next:\n{}",
+            next.len(),
+            lines.join("\n")
+        ))
     }
 
     pub fn overview(&self) -> String {
@@ -251,13 +303,18 @@ impl Reader {
         Ok(lines.join("\n\n"))
     }
 
-    /// What was found in earlier research, or the titles
-    pub fn notes(&self, title: &str) -> Result<String, String> {
+    fn note_files(&self) -> Vec<PathBuf> {
         let files = std::fs::read_dir(self.project.path.join("research")).into_iter().flatten().flatten();
         let files = files.map(|file| file.path()).filter(|path| path.extension().is_some_and(|ext| ext == "md"));
-        let name = |path: &PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let mut files: Vec<PathBuf> = files.collect();
         files.sort();
+        files
+    }
+
+    /// What was found in earlier research, or the titles
+    pub fn notes(&self, title: &str) -> Result<String, String> {
+        let name = |path: &PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let files = self.note_files();
         if title.is_empty() {
             let titles: Vec<String> = files.iter().map(|path| self.without_living(&name(path))).collect();
             return Ok(if titles.is_empty() { "There are no notes yet.".into() } else { titles.join("\n") });
@@ -379,5 +436,22 @@ mod tests {
         ];
         let alive = living(&people, 2026);
         assert_eq!(alive, [true, false, false, true, true, true, false, false, true]);
+    }
+
+    #[test]
+    fn who_is_verified_next() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::import::import(dir.path(), Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged")))
+            .unwrap();
+        let reader = Reader::open(dir.path(), false).unwrap();
+        let next = reader.next(None);
+        assert!(next.iter().all(|(i, _)| !reader.hidden[*i]) && next.iter().any(|(_, above)| *above == Some(1)));
+        assert!(next.is_sorted_by_key(|(_, above)| above.unwrap_or(usize::MAX)));
+        let everyone = Reader::open(dir.path(), true).unwrap();
+        let rose = everyone.find("Rose Oakley").unwrap();
+        assert_eq!(everyone.next(Some(rose))[0], (rose, Some(0)));
+        assert_eq!(everyone.next(Some(rose)).len(), 17);
+        let text = reader.next_people("", &["Thomas Oakley (1921)".into()]).unwrap();
+        assert!(text.contains("Thomas Oakley (1921)") && text.contains("has proposals"), "{text}");
     }
 }

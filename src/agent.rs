@@ -30,13 +30,20 @@ use std::process::Child;
 /// What Claude can be asked with one click
 #[derive(Clone, Copy, PartialEq)]
 enum Task {
+    Tree,
     Check,
     Verify,
     Relatives,
     Read,
 }
 
-const TASKS: [(Task, &str, &str); 4] = [
+const TASKS: [(Task, &str, &str); 5] = [
+    (
+        Task::Tree,
+        "Verify the tree",
+        "Goes through the tree one person at a time, searches your resources for the records behind each, and proposes \
+         the evidence. Click yourself in the tree first, to begin with your own ancestors.",
+    ),
     (
         Task::Check,
         "Check the tree",
@@ -96,6 +103,8 @@ pub struct Agent {
     proposals: Vec<Proposal>,
     /// A task had to wait because there is no place to search
     needs_resources: bool,
+    /// Before the tree is verified: also relatives who may be alive?
+    asks_living: bool,
     running: Option<Child>,
     /// Counts the questions, so that what a stopped one still says is not heard
     question: usize,
@@ -126,6 +135,7 @@ impl Agent {
             chat: Chat::default(),
             proposals: Vec::new(),
             needs_resources: false,
+            asks_living: false,
             running: None,
             question: 0,
             input,
@@ -137,6 +147,7 @@ impl Agent {
     /// The chat and the proposals of another tree
     pub fn open(&mut self, tree: &Path) {
         self.stop();
+        self.asks_living = false;
         let text = local_dir(tree).ok().and_then(|dir| fs::read_to_string(dir.join("chat.json")).ok());
         self.chat = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         self.read_proposals(tree);
@@ -187,6 +198,9 @@ fn doing(tool: &str, times: usize) -> String {
         "read_notes" => ("Read research notes", "Read research notes"),
         "list_resources" => ("Looked at the resources", "Looked at the resources"),
         "open_page" => ("Opened a page", "Opened pages"),
+        "zoom" => ("Zoomed in on the writing", "Zoomed in on the writing"),
+        "next_people" => ("Looked who comes next", "Looked who comes next"),
+        "read_guide" => ("Read about the records of the region", "Read about the records of the region"),
         "open_document" => ("Looked at the document", "Looked at the document"),
         "suggest_resource" => ("Suggested a place to search", "Suggested places to search"),
         "write_note" => ("Wrote a research note", "Wrote research notes"),
@@ -223,6 +237,7 @@ impl App {
 
     fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
         let outcome = match task {
+            Task::Tree => self.start_tree(cx),
             Task::Check => {
                 self.ask_with("Check the tree", "check", "", cx);
                 Ok(())
@@ -234,6 +249,31 @@ impl App {
             }
         };
         self.report(outcome, window, cx);
+    }
+
+    fn start_tree(&mut self, cx: &mut Context<Self>) -> Outcome {
+        if self.project.as_ref().is_some_and(|p| p.resources.is_empty()) {
+            self.agent.needs_resources = true;
+        } else if Reader::open(&self.dir(), self.agent.chat.living)?.hides_someone() {
+            self.agent.asks_living = true;
+        } else {
+            self.verify_tree(self.agent.chat.living, cx)?;
+        }
+        Ok(())
+    }
+
+    fn verify_tree(&mut self, living: bool, cx: &mut Context<Self>) -> Outcome {
+        self.agent.asks_living = false;
+        self.agent.chat.living = living;
+        let reader = Reader::open(&self.dir(), living)?;
+        let from = match self.tree.inspecting {
+            Some(i) => reader.refer(i),
+            None => "nobody in particular, so leave `from` out".into(),
+        };
+        let relatives = if living { "are included" } else { "are left out" };
+        let about = format!("The user has decided. Start from: {from}. Relatives who may be alive {relatives}.");
+        self.ask_with("Verify the tree", "tree", &about, cx);
+        Ok(())
     }
 
     /// Work with the web is for one person, and needs places to search
@@ -399,7 +439,8 @@ impl App {
         let empty = agent.chat.items.is_empty();
         let page = div().w_full().max_w(px(760.0)).mx_auto().px_8().py_6().v_flex().gap_4();
         let page = if empty { page.child(self.agent_start(cx)) } else { page.children(self.chat_items(cx)) };
-        let page = page.when(!empty, |page| page.children(self.resource_question(cx)));
+        let page =
+            page.when(!empty, |page| page.children(self.resource_question(cx)).children(self.living_question(cx)));
         let page = page.when(!empty && !ready && agent.running.is_none(), |page| page.children(self.setup(cx)));
         let scroll = &agent.scroll;
         let chat = div()
@@ -430,13 +471,18 @@ impl App {
                      people who may be alive stay hidden from Claude unless you allow it.";
         let tasks = (self.agent.status == Status::Ready).then(|| {
             let person = self.inspected().map(|p| display_name(p).to_string());
+            // the first thing to do with a new tree
+            let new = self.people().iter().all(|p| !p.verified);
             let tasks = TASKS.iter().enumerate().map(|(i, &(task, name, about))| {
                 let searches = matches!(task, Task::Verify | Task::Relatives);
                 let label = if searches && person.is_none() { "Choose" } else { "Start" };
-                let button = Button::new(SharedString::from(format!("task {i}"))).primary().label(label);
+                let button = Button::new(SharedString::from(format!("task {i}"))).label(label);
+                let first = new && task == Task::Tree;
+                let button = if first || !new { button.primary() } else { button };
                 let button = button.on_click(cx.listener(move |app, _, window, cx| app.start_task(task, window, cx)));
                 let name = match &person {
                     Some(person) if searches => format!("{name}: {person}"),
+                    _ if first => format!("Start here: {}", name.to_lowercase()),
                     _ => name.to_string(),
                 };
                 div()
@@ -465,6 +511,7 @@ impl App {
             .child(div().text_color(muted).child(about))
             .children(self.setup(cx))
             .children(self.resource_question(cx))
+            .children(self.living_question(cx))
             .children(tasks)
     }
 
@@ -478,21 +525,37 @@ impl App {
         let add = add.on_click(cx.listener(|app, _, window, cx| app.new_resource(window, cx)));
         let suggest = Button::new("suggest").label("Let Claude suggest some");
         let suggest = suggest.on_click(cx.listener(|app, _, _, cx| app.suggest_resources(cx)));
-        let theme = cx.theme();
         let text = "Claude opens only websites that you list: an index of marriages, death records, a gallery of \
                     cemetery photos, an archive. Add at least one, then start again.";
-        Some(
-            div()
-                .v_flex()
-                .gap_2()
-                .p_4()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.primary)
-                .child(div().font_weight(FontWeight::BOLD).child("Where may Claude search?"))
-                .child(div().text_color(theme.muted_foreground).child(text))
-                .child(div().h_flex().gap_2().pt_1().child(add).child(suggest)),
-        )
+        Some(question("Where may Claude search?", text.into(), add, suggest, cx))
+    }
+
+    /// Whom to verify is the user's choice
+    fn living_question(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.agent.asks_living {
+            return None;
+        }
+        let first = Reader::open(&self.dir(), false).map(|reader| {
+            let next = reader.next(self.tree.inspecting).into_iter().take(2);
+            next.map(|(i, _)| display_name(&reader.project.people[i]).to_string()).collect::<Vec<_>>().join(" and ")
+        });
+        let first = first.ok().filter(|names| !names.is_empty());
+        let first = first.map(|names| format!(" The first would be {names}.")).unwrap_or_default();
+        let text = format!(
+            "Your closest relatives may be alive, and records of the last hundred years are often closed. It is best to \
+             start with the first parents or grandparents who have died.{first}"
+        );
+        let answer = |id: &'static str, label: &'static str, living: bool| {
+            Button::new(id).label(label).on_click(cx.listener(move |app, _, window, cx| {
+                let outcome = app.verify_tree(living, cx);
+                app.report(outcome, window, cx);
+            }))
+        };
+        let (dead, all) = (
+            answer("only-dead", "Start with those who have died", false),
+            answer("all", "Include living people", true),
+        );
+        Some(question("Verify relatives who may be alive too?", text, dead.primary(), all, cx))
     }
 
     /// What is missing before Claude can be used
@@ -706,7 +769,7 @@ impl App {
             }
         }
         let decided = p.state != State::Waiting;
-        let evidence = p.evidence.iter().enumerate().map(|(i, e)| {
+        let evidence = p.evidence.iter().chain(&p.findings).enumerate().map(|(i, e)| {
             let source = self.project.iter().flat_map(|q| &q.sources).find(|s| s.id == e.source);
             let title = source.map_or_else(|| format!("{} (new source)", e.source), |s| s.title.clone());
             let place = if e.place.is_empty() { title } else { format!("{title}, {}", e.place) };
@@ -716,7 +779,10 @@ impl App {
                 open.text_color(link).child("Open the page").on_click(move |_, _, cx| cx.open_url(&url))
             });
             let quote = (!e.quote.is_empty()).then(|| div().italic().child(format!("“{}”", e.quote)));
-            let about = format!("{}: {place}", proposals::label(&e.fact));
+            let about = match e.text.as_str() {
+                "" => format!("{}: {place}", proposals::label(&e.fact)),
+                text => format!("{}: {}. {place}", e.fact, text.trim_end_matches('.')),
+            };
             div().pl_3().border_l_2().border_color(border).child(about).children(quote).children(web)
         });
         let evidence: Vec<_> = if decided { Vec::new() } else { evidence.collect() };
@@ -772,6 +838,27 @@ impl App {
             .children(buttons.map(|buttons| buttons.h_flex().gap_2()))
             .into_any_element()
     }
+}
+
+/// Something that Claude needs to know first, with two answers
+fn question(
+    title: &'static str,
+    text: String,
+    first: Button,
+    second: Button,
+    cx: &Context<App>,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .v_flex()
+        .gap_2()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.primary)
+        .child(div().font_weight(FontWeight::BOLD).child(title))
+        .child(div().text_color(theme.muted_foreground).child(text))
+        .child(div().h_flex().gap_2().pt_1().child(first).child(second))
 }
 
 #[cfg(test)]
@@ -879,11 +966,11 @@ mod tests {
         let app = test.app.clone();
         test.act(|_, cx| app.update(cx, |app, _| app.agent.status = Status::Ready));
         test.act(|window, cx| window.click("Claude", cx));
-        test.act(|window, cx| window.click("task 1", cx)); // nobody is chosen: back to the tree
+        test.act(|window, cx| window.click("task 2", cx)); // nobody is chosen: back to the tree
         let card = test.card("Edith Marsh");
         test.act(|window, cx| window.click(card, cx));
         test.act(|window, cx| window.click("ask-claude", cx));
-        test.act(|window, cx| window.click("task 1", cx));
+        test.act(|window, cx| window.click("task 2", cx));
         test.act(|window, cx| window.click("add-resource", cx));
 
         test.act(|window, cx| window.input("Graves", cx)); // the title has the focus
@@ -906,5 +993,11 @@ mod tests {
         assert!(text.contains("covers: births, graves, sermons\n") && !text.contains("login"), "{text}");
         test.act(|window, cx| window.click("Claude", cx));
         test.act(|window, _| assert!(window.try_find("add-resource").is_none()));
+        // living relatives are the user's decision
+        test.act(|window, cx| window.click("task 0", cx));
+        test.act(|window, _| {
+            window.find("only-dead");
+            window.find("all");
+        });
     }
 }

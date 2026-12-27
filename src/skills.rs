@@ -1,28 +1,44 @@
-//! What Claude is told: the rules for all work, and how to go about each task.
+//! What Claude is told: the rules for all work, how to go about each task, and guides that it opens when it needs them.
 
 pub const RULES: &str = include_str!("skills/rules.md");
 
-/// For work with records
-const REGION: &str = include_str!("skills/region.md");
+/// Knowledge about the records of a region: a name, what it covers, the text
+pub const GUIDES: [(&str, &str, &str); 1] = [(
+    "lithuania",
+    "Lithuania and its neighbours, also under Russia, Poland and Prussia",
+    include_str!("skills/lithuania.md"),
+)];
 
-/// A name for programs, what it is for, and if it is about one person
-pub const TASKS: [(&str, &str, bool); 5] = [
-    ("check", "Check the tree for mistakes", false),
-    ("verify", "Verify one person with records", true),
-    ("relatives", "Find relatives of one person in records", true),
-    ("read", "Read a document that the user attached", false),
-    ("suggest", "Suggest places to search for records", false),
+#[derive(Clone, Copy, PartialEq)]
+pub enum About {
+    Everyone,
+    /// The whole tree, starting from someone if the user says from whom
+    From,
+    Someone,
+}
+
+/// A name for programs, what it is for, and whom it is about
+pub const TASKS: [(&str, &str, About); 6] = [
+    ("tree", "Verify the tree, person by person", About::From),
+    ("check", "Check the tree for mistakes", About::Everyone),
+    ("verify", "Verify one person with records", About::Someone),
+    ("relatives", "Find relatives of one person in records", About::Someone),
+    ("read", "Read a document that the user attached", About::Everyone),
+    ("suggest", "Suggest places to search for records", About::Everyone),
 ];
 
 /// How to do a task. `about` says with whom or with what.
 pub fn task(name: &str, about: &str) -> Option<String> {
-    let (skill, region) = match name {
-        "check" => (include_str!("skills/check.md"), ""),
-        "verify" => (include_str!("skills/verify.md"), REGION),
-        "relatives" => (include_str!("skills/relatives.md"), REGION),
-        "read" => (include_str!("skills/read.md"), REGION),
-        "suggest" => (include_str!("skills/suggest.md"), ""),
+    let (tree, verify) = (include_str!("skills/tree.md"), include_str!("skills/verify.md"));
+    let handwriting = include_str!("skills/handwriting.md");
+    let parts = match name {
+        "tree" => vec![tree, verify, handwriting],
+        "check" => vec![include_str!("skills/check.md")],
+        "verify" => vec!["Task: verify one person.\n", verify, handwriting],
+        "relatives" => vec![include_str!("skills/relatives.md"), handwriting],
+        "read" => vec![include_str!("skills/read.md"), handwriting],
+        "suggest" => vec![include_str!("skills/suggest.md")],
         _ => return None,
     };
-    Some([skill, region, about].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n"))
+    Some(parts.into_iter().chain([about].into_iter().filter(|about| !about.is_empty())).collect::<Vec<_>>().join("\n"))
 }

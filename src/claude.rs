@@ -278,10 +278,10 @@ mod tests {
     #[test]
     #[ignore = "asks Claude with the account that is signed in, and a website"]
     fn real_claude_searches() {
-        let text = "Try out the resource \"Place\": find the oldest birth register of the parish of Šilalė there, open one \
-                    page of it, and tell me its address and a line that you can read. If that is not possible, say \
-                    exactly what each address answered. Open at most eight pages.";
+        let text = "Try out the resource \"Place\": find a handwritten page of a register there that is a picture or a PDF, \
+                    zoom in on one entry, and read its names letter by letter. Tell me the address, the entry and which \
+                    letters are doubtful. Open at most eight pages.";
         let events = ask_real_claude(text, Some("https://genmetrika.eu"));
-        assert!(events.contains(&Event::Tool("open_page".into())));
+        assert!(events.contains(&Event::Tool("zoom".into())));
     }
 }

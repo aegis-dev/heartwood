@@ -3,8 +3,9 @@
 
 use crate::proposals::{self, Evidence, FACTS, Fact, NewResource, Proposal, State};
 use crate::research::Reader;
-use crate::web::{self, Part, Shown};
-use crate::{gedcom::clean, project, skills};
+use crate::skills::{self, About};
+use crate::web::{self, Shown, Zoom};
+use crate::{gedcom::clean, project};
 use base64::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -37,7 +38,7 @@ pub fn serve(tree: PathBuf, living: bool, guide: bool) {
 const START: &str = "\
 - The user works with the tree in the program Heartwood and decides about your proposals there. When they want to check
   the tree, verify someone, find relatives, read a document or get places to search, call `start_task` first: it says
-  how to do it. A document that is attached to the chat itself is read there and not with `open_document`.";
+  how to do it. If nobody in the tree is verified yet, suggest the task `tree` first. A document that is attached to the chat itself is read there and not with `open_document`.";
 
 fn start_task() -> Value {
     let names: Vec<&str> = skills::TASKS.iter().map(|(name, _, _)| *name).collect();
@@ -47,7 +48,7 @@ fn start_task() -> Value {
         "description": format!("How to do a task with the tree. Call it before anything else. {}.", about.join(". ")),
         "inputSchema": {"type": "object", "required": ["task"], "properties": {
             "task": {"type": "string", "enum": names},
-            "person": {"type": "string", "description": "Whom it is about, for verify and relatives"},
+            "person": {"type": "string", "description": "Whom it is about, or for tree whom to start from"},
         }},
         "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
     })
@@ -62,14 +63,31 @@ fn tools() -> Value {
     let ids = json!({"type": "array", "items": {"type": "string"}});
     let facts: serde_json::Map<String, Value> =
         FACTS.iter().map(|(key, _)| (key.to_string(), json!({"type": "string"}))).collect();
-    let evidence = json!({"type": "array", "items": {"type": "object", "required": ["fact", "source"], "properties": {
-        "fact": {"type": "string", "description": "The property it is about, such as born or parents"},
+    let found = |required: &[&str], properties: Value| {
+        let mut all = json!({
         "source": {"type": "string", "description": "The id of a source in the tree. For a new source its title, with a url"},
         "place": {"type": "string", "description": "Where in the source: page, entry, number"},
         "quote": {"type": "string", "description": "The original words"},
         "url": {"type": "string", "description": "The page, picture or PDF where it can be seen"},
         "file": {"type": "string", "description": "The name of the attached document, if it is from one"},
-    }}});
+        });
+        all.as_object_mut().unwrap().extend(properties.as_object().unwrap().clone());
+        json!({"type": "array", "items": {"type": "object", "required": required, "properties": all}})
+    };
+    let evidence = found(
+        &["fact", "source"],
+        json!({"fact": {"type": "string", "description": "The property it is about, such as born or parents"}}),
+    );
+    let findings = found(
+        &["kind", "text", "source"],
+        json!({
+            "kind": {"type": "string", "description": "Such as Occupation, Residence, Estate, Property, Education, \
+                Military service, Religion, Hobby, Story, Photo, Grave"},
+            "text": {"type": "string", "description": "What was found, with the year or years"},
+            "photo": {"type": "boolean", "description": "The url or file is a picture worth seeing in the person's file: \
+                the person, their grave or house, not a page of a register"},
+        }),
+    );
     let tool = |name: &str, description: &str, required: &[&str], properties: Value| {
         json!({
             "name": name,
@@ -81,7 +99,8 @@ fn tools() -> Value {
         })
     };
     let area = json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description":
-        "For pictures: left, top, right and bottom in percent, to see a part of it larger"});
+        "Left, top, right and bottom in percent of the whole picture"});
+    let guides: Vec<String> = skills::GUIDES.iter().map(|(name, about, _)| format!("{name}: {about}")).collect();
     let part = json!({"type": "integer", "minimum": 1, "description": "Which part of a long text, or page of a PDF"});
     json!([
         tool(
@@ -97,6 +116,18 @@ fn tools() -> Value {
             twice, damaged files, people without a source.",
             &[],
             json!({})
+        ),
+        tool(
+            "next_people",
+            "Who to verify next: the ancestors generation by generation, then the others. Leaves out who is verified.",
+            &[],
+            json!({"from": {"type": "string", "description": "The id of the one whose ancestors come first"}})
+        ),
+        tool(
+            "read_guide",
+            &format!("What to know about the records of a region. There are: {}.", guides.join("; ")),
+            &["name"],
+            json!({"name": {"type": "string"}})
         ),
         tool("list_sources", "The sources that the tree cites.", &[], json!({})),
         tool(
@@ -116,14 +147,24 @@ fn tools() -> Value {
             "Open a web page, a picture or a scanned PDF on the site of a resource. Pages are kept, so opening one \
             again costs nothing.",
             &["url"],
-            json!({"url": {"type": "string"}, "part": part, "area": area,
+            json!({"url": {"type": "string"}, "part": part,
                 "again": {"type": "boolean", "description": "Fetch it anew instead of taking the kept one"}})
         ),
         tool(
             "open_document",
             "Open a picture or a scanned PDF that the user attached, or the file of a source.",
             &["name"],
-            json!({"name": {"type": "string"}, "part": part, "area": area})
+            json!({"name": {"type": "string"}, "part": part})
+        ),
+        tool(
+            "zoom",
+            "Read handwriting or small print: cuts an area of a picture or PDF page into enlarged slices that overlap.",
+            &["area"],
+            json!({"url": {"type": "string", "description": "A page that open_page has shown"},
+                "name": {"type": "string", "description": "Or a document, as for open_document"},
+                "part": part, "area": area,
+                "times": {"type": "number", "minimum": 3, "maximum": 10, "description": "How much larger, 3 if left out"},
+                "from": {"type": "integer", "minimum": 1, "description": "The first slice, when there are more than fit"}})
         ),
         tool(
             "suggest_resource",
@@ -146,6 +187,7 @@ fn tools() -> Value {
                     "additionalProperties": false},
                 "add_parents": ids, "add_partners": ids, "add_children": ids,
                 "evidence": evidence,
+                "findings": findings,
                 "verify": {"type": "boolean", "description": "Also give the verified badge. Needs evidence with a source"},
                 "confidence": {"type": "string", "enum": ["certain", "likely", "unsure"]},
                 "reason": {"type": "string", "description": "Why, in one or two sentences for the user"},
@@ -203,9 +245,10 @@ impl Server {
                 json!({"tools": tools})
             }
             "prompts/list" => {
-                let prompts = skills::TASKS.iter().map(|(name, about, person)| {
-                    let arguments = json!([{"name": "person", "description": "Name of the person", "required": true}]);
-                    let arguments = if *person { arguments } else { json!([]) };
+                let prompts = skills::TASKS.iter().map(|(name, about, whom)| {
+                    let required = *whom == About::Someone;
+                    let person = json!([{"name": "person", "description": "Name of the person", "required": required}]);
+                    let arguments = if *whom == About::Everyone { json!([]) } else { person };
                     json!({"name": name, "title": about, "description": about, "arguments": arguments})
                 });
                 json!({"prompts": prompts.collect::<Vec<_>>()})
@@ -238,12 +281,24 @@ impl Server {
             "open_page" => {
                 let again = input["again"].as_bool().unwrap_or(false);
                 let page = web::open(&self.tree, &reader.project.resources, text(input, "url"), again)?;
-                web::show(&page, &part(input))
+                web::show(&page, part(input))
             }
             "open_document" => {
                 let path = self.document(&reader, text(input, "name"))?;
                 let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the document: {e}"))?;
-                web::show_file(&bytes, &part(input))
+                web::show_file(&bytes, part(input))
+            }
+            "zoom" => {
+                let path = match text(input, "url") {
+                    "" => self.document(&reader, text(input, "name"))?,
+                    url => web::open(&self.tree, &reader.project.resources, url, false)?.body,
+                };
+                let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the picture: {e}"))?;
+                let area = input["area"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_f64()? as f32));
+                let area = area.collect::<Vec<_>>().try_into().map_err(|_| "The area is four numbers.")?;
+                let times = input["times"].as_f64().unwrap_or_default() as f32;
+                let from = input["from"].as_u64().unwrap_or(1) as usize;
+                web::zoom(&bytes, &Zoom { part: part(input), area, times, from })
             }
             _ => self.say(&reader, tool, input).map(|text| vec![Shown::Text(text)]),
         }
@@ -268,6 +323,14 @@ impl Server {
             "find_people" => Ok(reader.find_people(text(input, "words"))),
             "read_person" => reader.person(text(input, "id")),
             "check_tree" => Ok(format!("{}\n\n{}", reader.overview(), reader.check())),
+            "next_people" => {
+                let proposed: Vec<String> = proposals::list(&self.tree).into_iter().map(|p| p.person).collect();
+                reader.next_people(text(input, "from"), &proposed)
+            }
+            "read_guide" => {
+                let guide = skills::GUIDES.iter().find(|(name, _, _)| *name == text(input, "name").to_lowercase());
+                guide.map(|(_, _, text)| text.to_string()).ok_or("There is no such guide.".into())
+            }
             "list_sources" => Ok(reader.sources()),
             "read_source" => reader.source(text(input, "id")),
             "list_resources" => reader.resources(),
@@ -283,10 +346,14 @@ impl Server {
 
     /// How to do a task, with what Claude has to know about the tree
     fn task(&self, name: &str, person: &str) -> Result<String, String> {
-        let about = if person.is_empty() { String::new() } else { format!("The person: {person}") };
+        let about = match (name, person) {
+            (_, "") => String::new(),
+            ("tree", _) => format!("Start from: {person}"),
+            _ => format!("The person: {person}"),
+        };
         let known = skills::TASKS.iter().find(|(known, _, _)| *known == name);
-        let (_, _, of_person) = known.ok_or_else(|| format!("There is no task \"{name}\"."))?;
-        if *of_person && person.is_empty() {
+        let (_, _, whom) = known.ok_or_else(|| format!("There is no task \"{name}\"."))?;
+        if *whom == About::Someone && person.is_empty() {
             return Err("Ask the user which person this is about.".into());
         }
         let reader = Reader::open(&self.tree, self.living)?;
@@ -329,10 +396,8 @@ impl Server {
     }
 }
 
-fn part(input: &Value) -> Part {
-    let area = input["area"].as_array().map(|area| area.iter().filter_map(|n| Some(n.as_f64()? as f32)));
-    let area = area.and_then(|area| area.collect::<Vec<_>>().try_into().ok());
-    Part { number: input["part"].as_u64().unwrap_or(1) as usize, area }
+fn part(input: &Value) -> usize {
+    input["part"].as_u64().unwrap_or(1) as usize
 }
 
 /// The names of what the user attached
@@ -385,9 +450,13 @@ fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal,
         names.map(|name| Ok(reader.project.people[reader.find(name)?].id.clone())).collect()
     };
     let (parents, partners, children) = (ids("add_parents")?, ids("add_partners")?, ids("add_children")?);
-    let mut evidence: Vec<Evidence> = Vec::new();
-    for item in input["evidence"].as_array().into_iter().flatten() {
-        let mut item: Evidence = serde_json::from_value(item.clone()).map_err(|e| format!("evidence: {e}"))?;
+    let (mut evidence, mut findings) = (Vec::new(), Vec::new());
+    let items = |key: &'static str| input[key].as_array().into_iter().flatten().map(move |item| (key, item));
+    for (key, item) in items("evidence").chain(items("findings")) {
+        let mut item: Evidence = serde_json::from_value(item.clone()).map_err(|e| format!("{key}: {e}"))?;
+        if key == "findings" && (clean(&item.fact).is_empty() || clean(&item.text).is_empty()) {
+            return Err("A finding needs a kind and a text.".into());
+        }
         let attached = documents(&reader.project.path).contains(&item.file);
         if !item.file.is_empty() && !attached {
             return Err(format!("There is no attached document \"{}\".", item.file));
@@ -404,7 +473,7 @@ fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal,
                 ));
             }
         };
-        evidence.push(item);
+        if key == "findings" { &mut findings } else { &mut evidence }.push(item);
     }
     let verify = input["verify"].as_bool().unwrap_or(false);
     if verify && evidence.is_empty() {
@@ -424,6 +493,7 @@ fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal,
     if facts.is_empty()
         && !verify
         && evidence.is_empty()
+        && findings.is_empty()
         && [&parents, &partners, &children].iter().all(|l| l.is_empty())
     {
         return Err("This changes nothing.".into());
@@ -439,6 +509,7 @@ fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal,
         partners,
         children,
         evidence,
+        findings,
         verify,
         confidence: confidence.into(),
         reason: clean(text(input, "reason")),
@@ -512,6 +583,8 @@ mod tests {
             assert!(text.contains("Task:") && text.contains("17 people"), "{text}");
         }
         assert!(!call(&server, "start_task", json!({"task": "verify"})).1, "about whom?");
+        assert!(call(&server, "start_task", json!({"task": "tree"})).0.contains("How to verify one person"));
+        assert!(call(&server, "read_guide", json!({"name": "Lithuania"})).0.contains("Kowno"));
         assert!(call(&server, "start_task", json!({"task": "check"})).1);
     }
 
@@ -532,6 +605,7 @@ mod tests {
             call(&server, "find_people", json!({"words": "Rose"})),
             call(&server, "check_tree", json!({})),
             call(&server, "list_sources", json!({})),
+            call(&server, "next_people", json!({})),
             call(&server, "read_person", json!({"id": "Martin Oakley"})),
             call(&server, "read_person", json!({"id": "Rose Oakley"})),
             call(&server, "read_person", json!({"id": "Thomas Oakley (1921)"})),
@@ -540,7 +614,7 @@ mod tests {
             let text = text.replace("\"Rose Oakley\"", ""); // what was asked for
             assert!(!text.contains("Rose") && !text.contains("Rosie") && !text.contains("1985"), "{text}");
         }
-        assert!(everything[6].0.contains("Thomas Oakley (1921)") && everything[6].0.contains("living-"));
+        assert!(everything[7].0.contains("Thomas Oakley (1921)") && everything[7].0.contains("living-"));
         let source = everything[3].0.split("[[source-").nth(1).unwrap().split("]]").next().unwrap();
         let (text, ok) = call(&server, "read_source", json!({"id": format!("source-{source}")}));
         assert!(ok && !text.contains("Ros"), "{text}");
@@ -605,12 +679,20 @@ mod tests {
         assert!(call(&server, "suggest_resource", json!({"title": "Hull", "url": site, "reason": "By year."})).1);
         proposals::accept(tree, proposals::list(tree).remove(0)).unwrap();
         assert!(call(&server, "list_resources", json!({})).0.contains("By year."));
-        assert!(call(&server, "open_page", json!({"url": url, "area": [0, 0, 50, 50]})).1);
+        assert!(call(&server, "open_page", json!({"url": url})).1);
+        assert!(
+            call(&server, "zoom", json!({"url": url, "area": [0, 0, 50, 50]})).0.contains("3 times, slices 1 to 1")
+        );
+        assert!(!call(&server, "zoom", json!({"url": url, "area": [0, 0]})).1);
 
         // the scan goes into the tree with what it proves
         let evidence = json!([{"fact": "born", "source": "Hull 1926", "url": url}]);
+        let findings = json!([{"kind": "Occupation", "text": "Weaver", "source": "Hull 1926", "url": url}]);
         let born = json!({"person": "Edith Marsh", "facts": {"born": "1926"}, "evidence": evidence, "reason": "x",
-            "confidence": "likely"});
+            "findings": findings, "confidence": "likely"});
+        let empty = json!({"person": "Edith Marsh", "findings": [{"kind": "Story", "source": "Hull 1926", "url": url}],
+            "reason": "x", "confidence": "likely"});
+        assert!(!call(&server, "propose", empty).1);
         assert!(call(&server, "propose", born).1);
         proposals::accept(tree, proposals::list(tree).remove(1)).unwrap();
         assert_eq!(std::fs::read(tree.join("media/Hull 1926.jpg")).unwrap(), scan);

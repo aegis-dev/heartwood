@@ -1,4 +1,4 @@
-Knowledge for families from Lithuania and its neighbours. Leave it aside for other places.
+Records of Lithuania and its neighbours
 
 Records
 - Church registers are the main source: baptisms, marriages, burials, and lists of parishioners. Catholic ones are in
@@ -38,3 +38,24 @@ Words
   levantibus or patrini (godparents), obiit (died), sepultus (buried), viduus/vidua (widower/widow).
 - Polish: ochrzczony, urodzony, syn, córka, ślubnych małżonków, zaślubieni, zmarł, pochowany, wdowiec, wdowa, włościanin.
 - Russian: крещён, родился, сын, дочь, законных супругов, бракосочетание, умер, погребён, вдовец, вдова, крестьянин.
+
+Where to search
+- https://www.genmetrika.eu: scanned church books by parish, lists of parishioners and nobles, inventories of estates, a
+  guide to manors, and dictionaries: given names in /vardu_zodynas1.html, others in /zinynai_ir_zodynai.html. Books in
+  DjVu are for the user to open.
+- https://www.metrikai.lt: index of church records by surname and parish, the quickest way to a year. It does not allow
+  programs, so give the user the finished address: https://metrikai.lt/?F6=Simno+RKB&title=Petrauskas (parish in the
+  genitive with RKB, then the surname).
+- https://eais.archyvai.lt: the State Archives with their digital reading room, where scans of church books are since
+  2022. https://www.epaveldas.lt: the same books and old newspapers, searched by the town in the genitive. Both are for
+  the user to open. A file is cited as fond/inventory/file, such as LVIA 1332/1/44. Birth records are closed for 100
+  years, deaths for 30.
+- Nobility: LVIA fonds 391, 708 (inventory 2) and 789. A family of the same name is not a link: prove each generation
+  upwards, and expect claims of descent in such files to be coloured.
+- https://kolekcijos.biblioteka.vu.lt/ldk-teismu-knygos: court books of the Grand Duchy, 1540–1845, with deeds, sales and
+  inheritance of landowners, in Chancery Slavonic, Polish, Latin and Russian.
+- https://pavardes.lki.lt: dictionary of surnames with their origin and where they are common. Use it to check a surname
+  that you read, never to choose between two readings by itself.
+- https://www.cemety.lt: graves by surname, often with photos.
+- https://geneteka.genealodzy.pl: Polish index of church records with a part for Lithuania.
+- https://www.geni.com: family trees made by others, for the user to open. They are hints, not evidence.

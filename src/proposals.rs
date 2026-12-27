@@ -3,7 +3,7 @@
 
 use crate::dates::today;
 use crate::gedcom::clean;
-use crate::project::{self, PEOPLE, RESOURCES, SOURCES};
+use crate::project::{self, EVIDENCE, LIFE, PEOPLE, RESOURCES, SOURCES};
 use crate::settings::local_dir;
 use crate::{import, web};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,8 @@ pub struct Proposal {
     pub partners: Vec<String>,
     pub children: Vec<String>,
     pub evidence: Vec<Evidence>,
+    /// What else is known about the life of the person: work, homes, estate, photos
+    pub findings: Vec<Evidence>,
     pub verify: bool,
     pub confidence: String,
     pub reason: String,
@@ -72,11 +74,17 @@ pub struct Fact {
     pub new: String,
 }
 
-/// What shows that a fact is right
+/// What shows that a fact is right, or a finding with where it is from
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Evidence {
+    /// A property, or the kind of a finding
+    #[serde(alias = "kind")]
     pub fact: String,
+    /// What was found
+    pub text: String,
+    /// Is the picture itself worth seeing in the person's file?
+    pub photo: bool,
     /// The id of a source, or the title of a new one
     pub source: String,
     /// Where in the source: a page, a number, an entry
@@ -123,19 +131,28 @@ impl Evidence {
         Some((page.body, ending.into()))
     }
 
-    /// "Born: [[Hull parish register]], p. 12: "..."", with the source's id and a scan in the project
+    /// "Born: [[Hull parish register]], p. 12: "..."", with the source's id and a scan in the project. A finding looks
+    /// as an import writes the events of a life: "**Occupation:** Clockmaker. [[Hull ...".
     fn line(&self, id: &str, scan: Option<&String>) -> String {
         let fact = Some(plain(label(&self.fact))).filter(|fact| !fact.is_empty());
         let place = Some(plain(&self.place)).filter(|place| !place.is_empty());
         let web = self.url.starts_with("https://") || self.url.starts_with("http://");
+        let photo = self.photo && scan.is_some_and(|path| !path.ends_with(".pdf"));
         let web = web && !self.url.contains(['<', '>', '\n', ' ']);
         [
-            fact.map(|fact| format!("{fact}: ")).unwrap_or_default(),
+            match fact {
+                Some(kind) if !self.text.is_empty() => {
+                    format!("**{kind}:** {}. ", plain(&self.text).trim_end_matches('.'))
+                }
+                Some(fact) => format!("{fact}: "),
+                None => String::new(),
+            },
             format!("[[{id}]]"),
             place.map(|place| format!(", {place}")).unwrap_or_default(),
             if web { format!(" ([page](<{}>))", self.url) } else { String::new() },
-            scan.map(|path| format!(", [[{path}|scan]]")).unwrap_or_default(),
+            scan.filter(|_| !photo).map(|path| format!(", [[{path}|scan]]")).unwrap_or_default(),
             Some(plain(&self.quote)).filter(|q| !q.is_empty()).map(|q| format!(": \"{q}\"")).unwrap_or_default(),
+            scan.filter(|_| photo).map(|path| format!("\n\n  ![[{path}]]\n")).unwrap_or_default(),
         ]
         .concat()
     }
@@ -253,10 +270,11 @@ fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
         changes.link(child, "parents", &id)?;
     }
 
-    let mut lines = Vec::new();
+    let (mut lines, mut life) = (Vec::new(), Vec::new());
     let mut made: Vec<(String, String)> = Vec::new();
     let mut scans: Vec<(PathBuf, String)> = Vec::new();
-    for evidence in &proposal.evidence {
+    let proofs = proposal.evidence.iter().map(|evidence| (evidence, false));
+    for (evidence, finding) in proofs.chain(proposal.findings.iter().map(|finding| (finding, true))) {
         let wanted = project::key(&evidence.source);
         let known = project.sources.iter().find(|s| project::key(&s.id) == wanted).map(|s| s.id.clone());
         let known = known.or_else(|| made.iter().find(|(title, _)| *title == wanted).map(|(_, id)| id.clone()));
@@ -292,10 +310,12 @@ fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
             scans.push((from, copy.clone()));
             scan = Some(copy);
         }
-        lines.push(evidence.line(&source, scan.as_ref()));
+        if finding { &mut life } else { &mut lines }.push(evidence.line(&source, scan.as_ref()));
     }
-    if !lines.is_empty() {
-        project::add_evidence(&path, &lines)?;
+    for (heading, lines) in [(LIFE, life), (EVIDENCE, lines)] {
+        if !lines.is_empty() {
+            project::add_lines(&path, heading, &lines)?;
+        }
     }
     // last, because a new parent takes the badge away
     let known = |key: &str| FACTS.iter().find(|(fact, _)| *fact == key).map(|(fact, _)| *fact);
@@ -409,6 +429,15 @@ mod tests {
             quote: "Edith, dau. of\n[[Vera Holt]]".into(),
             url: "https://example.org/34".into(),
             file: "scan.jpg".into(),
+            ..Default::default()
+        };
+        let finding = |kind: &str, text: &str, photo| Evidence {
+            text: text.into(),
+            photo,
+            quote: String::new(),
+            url: String::new(),
+            fact: kind.into(),
+            ..evidence.clone()
         };
         let documents = web::documents_dir(dir).unwrap();
         fs::create_dir_all(&documents).unwrap();
@@ -418,7 +447,8 @@ mod tests {
             Proposal {
                 person: "Edith Marsh".into(),
                 facts: vec![fact("born", "1925", "3 MAY 1926"), fact("birthplace", "", "Hull")],
-                evidence: vec![evidence.clone(), Evidence { fact: "birthplace".into(), ..evidence }],
+                findings: vec![finding("Occupation", "Weaver.", false), finding("Photo", "At the loom", true)],
+                evidence: vec![evidence.clone(), Evidence { fact: "birthplace".into(), ..evidence.clone() }],
                 verify: true,
                 ..Default::default()
             },
@@ -429,6 +459,10 @@ mod tests {
         let line = "## Evidence\n\n- Born: [[Hull register 1926]], no. 34 ([page](<https://example.org/34>)), [[media/Hull register 1926.jpg|scan]]: \
                     \"Edith, dau. of [Vera Holt]\"\n- Birth place: [[Hull register 1926]]";
         assert!(text.contains(line), "{text}");
+        let life = "- **Occupation:** Weaver. [[Hull register 1926]], no. 34, [[media/Hull register 1926.jpg|scan]]\n\
+                    - **Photo:** At the loom. [[Hull register 1926]], no. 34\n\n  ![[media/Hull register 1926.jpg]]\n";
+        let (events, proof) = (text.find("## Life events\n").unwrap(), text.find("## Evidence\n").unwrap());
+        assert!(text[events..proof].contains(life), "{text}");
         assert!(person(dir, "Edith Marsh").verified);
         assert_eq!(files(dir).len(), before.len() + 1, "one source for both facts");
         assert_eq!(fs::read_dir(dir.join("media")).unwrap().count(), 1, "one copy for both");
