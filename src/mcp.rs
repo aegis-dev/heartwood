@@ -690,7 +690,10 @@ mod tests {
             let new = json!({"facts": facts, "add_partners": [partner], "reason": "x", "confidence": "likely"});
             call(&server, "propose", new)
         };
-        assert!(new("Amos Marsh", "Vera Holt").1 && new("Ada Finch", "#2").1);
+        for (name, partner) in [("Amos Marsh", "Edith Marsh"), ("Ada Finch", "#2")] {
+            let (text, ok) = new(name, partner);
+            assert!(ok, "{text}");
+        }
         assert!(!new("Ada Finch 2", "#1").1 && !new("Ada Finch 2", "#9").1);
         assert_eq!(proposals::list(dir.path())[2].partners, ["#2"]);
 
