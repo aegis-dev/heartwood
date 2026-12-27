@@ -1,6 +1,6 @@
 
-Long searches, through an index or many pages of a book, go to the `searcher`, a quicker and cheaper model, with the
-`Agent` tool. A page that you know already you open yourself.
+A search through an index, or through more than five pages of a book, goes to the `searcher` with the `Agent` tool: a
+quicker and cheaper model. Fewer pages you open yourself.
 
 - Tell it the address and pages, the years, and the names in every spelling and language that the records may use. It
   knows nothing else of this conversation.
