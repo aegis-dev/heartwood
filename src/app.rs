@@ -768,7 +768,7 @@ mod tests {
         test.act(|window, cx| window.click("edit", cx));
         test.act(|window, cx| window.click("birthplace", cx));
         test.act(|window, cx| window.input("Hull", cx));
-        test.act(|window, cx| window.click("close", cx));
+        test.act(|window, cx| window.click("close-panel", cx));
         assert!(app.read_with(&test.cx, |app, _| app.form.is_some()), "typed text is not thrown away");
         test.act(|window, cx| app.update(cx, |app, cx| app.save(window, cx))).unwrap();
         let text = fs::read_to_string(&path).unwrap();

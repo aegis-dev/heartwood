@@ -44,7 +44,7 @@ impl App {
                     }),
                 ))
             })
-            .child(Button::new("close").ghost().icon(IconName::Close).tooltip("Close").on_click(cx.listener(
+            .child(Button::new("close-panel").ghost().icon(IconName::Close).tooltip("Close").on_click(cx.listener(
                 |app, _, window, cx| {
                     if !app.unsaved(window, cx) {
                         app.close_panel(window, cx);

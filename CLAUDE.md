@@ -31,8 +31,8 @@ between versions: read their source in `~/.cargo/registry/src` rather than guess
 - The files belong to the user. When saving, change only the properties that were edited and keep everything else
   byte for byte, unknown properties and line ends included. Never write to a file that could not be parsed.
 - The format has to stay readable in Obsidian and give small diffs in git.
-- The id of a person or a source is the file name without `.md`, unique over both, and `[[id]]` refers to it. Compare names with `project::key`: case and accents differ
-  between systems.
+- The id of a person or a source is the file name without `.md`, unique over both, and `[[id]]` refers to it.
+  Compare names with `project::key`: case and accents differ between systems.
 - Files may come from other people: pictures load only from inside the project, never from the internet.
 - Windows is the main platform. Its release build needs Windows (`fxc.exe` compiles GPUI's shaders); elsewhere only
   `cargo check --target x86_64-pc-windows-gnu` works. `.github/workflows/windows.yml`, started by hand, builds the .exe.
