@@ -4,8 +4,11 @@ use crate::settings::{self, Mode, Settings};
 use crate::theme::{self, THEMES};
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonGroup};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme, IndexPath, Selectable, StyledExt, ThemeConfig, ThemeMode, WindowExt};
+use gpui_kit::component::{
+    ActiveTheme, Icon, IconName, IndexPath, Selectable, StyledExt, ThemeConfig, ThemeMode, WindowExt,
+};
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba, Role,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
@@ -13,7 +16,17 @@ use gpui_kit::{
 
 const MODES: [(Mode, &str); 3] = [(Mode::System, "System"), (Mode::Light, "Light"), (Mode::Dark, "Dark")];
 
+#[derive(Clone, Copy, PartialEq)]
+enum Category {
+    Appearance,
+    Text,
+}
+
+const CATEGORIES: [(Category, IconName, &str); 2] =
+    [(Category::Appearance, IconName::Palette, "Appearance"), (Category::Text, IconName::CaseSensitive, "Text")];
+
 pub struct Preferences {
+    category: Category,
     font: Entity<SelectState<SearchableVec<SharedString>>>,
     _subscription: Subscription,
 }
@@ -22,7 +35,7 @@ pub struct Preferences {
 pub fn open(window: &mut Window, cx: &mut gpui_kit::App) {
     if !window.has_active_dialog(cx) {
         let view = cx.new(|cx| Preferences::new(window, cx));
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("Preferences").w(px(800.0)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.p_0().w(px(900.0)).child(view.clone()));
     }
 }
 
@@ -49,7 +62,7 @@ impl Preferences {
                 change(cx, |settings| settings.font = font.to_string());
             }
         });
-        Preferences { font, _subscription: subscription }
+        Preferences { category: Category::Appearance, font, _subscription: subscription }
     }
 
     /// A picture of the theme and its name
@@ -88,7 +101,7 @@ impl Preferences {
             .aria_label(theme.name.clone())
             .test_support()
             .tab_index(0)
-            .w(px(184.0))
+            .w(px(156.0))
             .cursor_pointer()
             .child(
                 div()
@@ -119,10 +132,49 @@ impl Preferences {
                 });
             }))
     }
-}
 
-impl Render for Preferences {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The list on the left. A new category gets a line in `CATEGORIES`.
+    fn categories(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (accent, muted) = (cx.theme().accent, cx.theme().muted_foreground);
+        let rows = CATEGORIES.map(|(category, icon, name)| {
+            let on = category == self.category;
+            div()
+                .id(name)
+                .role(Role::Button)
+                .aria_label(name)
+                .test_support()
+                .tab_index(0)
+                .h_flex()
+                .gap_3()
+                .px_3()
+                .py(px(6.0))
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|style| style.bg(accent.opacity(0.6)))
+                .focus_visible(|style| style.bg(accent))
+                .when(on, |row| row.bg(accent))
+                .child(Icon::new(icon).text_color(muted))
+                .child(name)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.category = category;
+                    cx.notify();
+                }))
+        });
+        div()
+            .w(px(200.0))
+            .flex_none()
+            .h_full()
+            .v_flex()
+            .gap(px(2.0))
+            .p_3()
+            .bg(cx.theme().sidebar)
+            .rounded_bl(cx.theme().radius_lg)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .children(rows)
+    }
+
+    fn appearance(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mode = cx.global::<Settings>().mode;
         let modes = ButtonGroup::new("mode")
             .children(MODES.map(|(value, label)| Button::new(label).label(label).selected(mode == value)))
@@ -131,26 +183,60 @@ impl Render for Preferences {
                     change(cx, |settings| settings.mode = MODES[*i].0);
                 }
             }));
-        let muted = cx.theme().muted_foreground;
-        let heading = |label: &'static str| div().font_weight(FontWeight::BOLD).child(label);
-        let row = |label: &'static str, hint: &'static str| {
-            let text = div().child(heading(label));
-            let text = text.child(div().text_size(px(13.5)).text_color(muted).child(hint));
-            div().h_flex().justify_between().gap_4().child(text)
-        };
-        let mut themes = |mode: ThemeMode| {
+        let mut themes = |label: &'static str, mode: ThemeMode| {
             let themes = THEMES.iter().filter(|theme| theme.mode == mode).map(|theme| self.theme(theme, cx));
-            div().flex().flex_wrap().gap_x_2().gap_y_3().mx(px(-4.0)).children(themes.collect::<Vec<_>>())
+            let themes: Vec<_> = themes.collect();
+            let cards = div().flex().flex_wrap().gap_x_2().gap_y_3().mx(px(-4.0)).children(themes);
+            div().v_flex().gap_2().child(label).child(cards)
         };
-        let (light, dark) = (themes(ThemeMode::Light), themes(ThemeMode::Dark));
-        let font = Select::new(&self.font).id("font").accessibility_label("Font").search_placeholder("Find a font");
+        let (light, dark) = (themes("Light theme", ThemeMode::Light), themes("Dark theme", ThemeMode::Dark));
+        let line = div().h(px(1.0)).bg(cx.theme().border);
         div()
             .v_flex()
             .gap_5()
-            .pt_2()
-            .child(row("Colours", "System follows your computer").child(modes))
-            .child(row("Font", "For everything in the window").child(div().w(px(240.0)).child(font)))
-            .child(div().v_flex().gap_2().child(heading("Light theme")).child(light))
-            .child(div().v_flex().gap_2().child(heading("Dark theme")).child(dark))
+            .child(row("Colours", "System follows your computer", modes, cx))
+            .child(line)
+            .child(light)
+            .child(dark)
+    }
+
+    fn text(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let font = Select::new(&self.font).id("font").accessibility_label("Font").search_placeholder("Find a font");
+        row("Font", "For everything in the window", div().w(px(260.0)).child(font), cx)
+    }
+}
+
+/// What can be set on the left, and the control for it on the right
+fn row(label: &'static str, hint: &'static str, control: impl IntoElement, cx: &gpui_kit::App) -> gpui_kit::Div {
+    let hint = div().text_size(px(13.5)).text_color(cx.theme().muted_foreground).child(hint);
+    div().h_flex().justify_between().gap_4().child(div().child(label).child(hint)).child(control)
+}
+
+impl Render for Preferences {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (content, name) = match self.category {
+            Category::Appearance => (self.appearance(cx).into_any_element(), "Appearance"),
+            Category::Text => (self.text(cx).into_any_element(), "Text"),
+        };
+        let heading = div().text_size(px(17.0)).font_weight(FontWeight::BOLD).child(name);
+        let page = div().v_flex().gap_5().px_6().py_5().child(heading).child(content);
+        // the same size for every category, and never larger than the window
+        let height = (window.viewport_size().height - px(130.0)).clamp(px(240.0), px(690.0));
+        div()
+            .h(height)
+            .v_flex()
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .font_weight(FontWeight::BOLD)
+                    .child("Preferences"),
+            )
+            .child(div().flex_1().min_h_0().flex().child(self.categories(cx)).child(
+                div().flex_1().min_w_0().h_full().child(div().size_full().child(page).overflow_y_scrollbar().id(name)),
+            ))
     }
 }
