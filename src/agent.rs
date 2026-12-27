@@ -40,9 +40,9 @@ enum Task {
 const TASKS: [(Task, &str, &str); 5] = [
     (
         Task::Tree,
-        "Verify the tree",
-        "Goes through the tree one person at a time, searches your resources for the records behind each, and proposes \
-         the evidence. Click yourself in the tree first, to begin with your own ancestors.",
+        "Verify and grow the tree",
+        "Goes from person to person on its own, searches your resources for the records behind each, and proposes the \
+         evidence and missing parents. Click yourself in the tree first, to begin with your own ancestors.",
     ),
     (
         Task::Check,
@@ -95,6 +95,38 @@ struct Chat {
     /// May Claude see the names of living people?
     living: bool,
     items: Vec<Item>,
+    /// Whom Claude has worked on by itself, so that the next run goes on from there
+    done: Vec<String>,
+}
+
+/// Claude works through the tree by itself, with a new conversation for each person: a long one costs more and more
+struct Run {
+    /// The id of the person whose ancestors come first
+    from: Option<String>,
+    left: usize,
+    /// Where it begins in the chat
+    since: usize,
+    people: usize,
+    /// The user's plan is nearly used up
+    low: bool,
+}
+
+impl Run {
+    /// Who has neither been worked on nor waits for a decision
+    fn next(&self, reader: &Reader, done: &[String], proposals: &[Proposal]) -> Option<String> {
+        let people = &reader.project.people;
+        let from = self.from.as_ref().and_then(|id| people.iter().position(|p| p.id == *id));
+        let waits = |id: &String| proposals.iter().any(|p| p.state == State::Waiting && p.person == *id);
+        let ids = reader.next(from).into_iter().map(|(i, _)| &people[i].id);
+        ids.filter(|id| !done.contains(id) && !waits(id)).map(String::clone).next()
+    }
+}
+
+/// What Claude left for the user, in the lines that it was told to mark
+fn questions(items: &[Item]) -> Vec<&str> {
+    let lines = items.iter().filter(|item| item.by == By::Claude).flat_map(|item| item.text.lines());
+    let lines = lines.map(|line| line.trim_start_matches(|c: char| " -*>".contains(c)));
+    lines.filter_map(|line| Some(line.strip_prefix("Question:")?.trim_start_matches('*').trim())).collect()
 }
 
 pub struct Agent {
@@ -105,6 +137,9 @@ pub struct Agent {
     needs_resources: bool,
     /// Before the tree is verified: also relatives who may be alive?
     asks_living: bool,
+    /// And then: how many people?
+    asks_far: bool,
+    run: Option<Run>,
     running: Option<Child>,
     /// Counts the questions, so that what a stopped one still says is not heard
     question: usize,
@@ -136,6 +171,8 @@ impl Agent {
             proposals: Vec::new(),
             needs_resources: false,
             asks_living: false,
+            asks_far: false,
+            run: None,
             running: None,
             question: 0,
             input,
@@ -147,7 +184,8 @@ impl Agent {
     /// The chat and the proposals of another tree
     pub fn open(&mut self, tree: &Path) {
         self.stop();
-        self.asks_living = false;
+        self.run = None;
+        (self.asks_living, self.asks_far) = (false, false);
         let text = local_dir(tree).ok().and_then(|dir| fs::read_to_string(dir.join("chat.json")).ok());
         self.chat = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         self.read_proposals(tree);
@@ -238,7 +276,7 @@ impl App {
 
     fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
         let outcome = match task {
-            Task::Tree => self.start_tree(cx),
+            Task::Tree => self.start_tree(),
             Task::Check => {
                 self.ask_with("Check the tree", "check", "", cx);
                 Ok(())
@@ -252,29 +290,69 @@ impl App {
         self.report(outcome, window, cx);
     }
 
-    fn start_tree(&mut self, cx: &mut Context<Self>) -> Outcome {
+    fn start_tree(&mut self) -> Outcome {
         if self.project.as_ref().is_some_and(|p| p.resources.is_empty()) {
             self.agent.needs_resources = true;
         } else if Reader::open(&self.dir(), self.agent.chat.living)?.hides_someone() {
             self.agent.asks_living = true;
         } else {
-            self.verify_tree(self.agent.chat.living, cx)?;
+            self.agent.asks_far = true;
         }
         Ok(())
     }
 
-    fn verify_tree(&mut self, living: bool, cx: &mut Context<Self>) -> Outcome {
-        self.agent.asks_living = false;
-        self.agent.chat.living = living;
-        let reader = Reader::open(&self.dir(), living)?;
-        let from = match self.tree.inspecting {
-            Some(i) => reader.refer(i),
-            None => "nobody in particular, so leave `from` out".into(),
+    fn start_run(&mut self, left: usize, cx: &mut Context<Self>) -> Outcome {
+        self.agent.asks_far = false;
+        let from = self.inspected().map(|p| p.id.clone());
+        let since = self.agent.chat.items.len();
+        self.agent.run = Some(Run { from, left, since, people: 0, low: false });
+        self.go_on(cx)
+    }
+
+    /// The next person of a run, or its end
+    fn go_on(&mut self, cx: &mut Context<Self>) -> Outcome {
+        let reader = Reader::open(&self.dir(), self.agent.chat.living)?;
+        self.agent.read_proposals(&self.dir());
+        let Some(run) = &mut self.agent.run else { return Ok(()) };
+        let next = run.next(&reader, &self.agent.chat.done, &self.agent.proposals);
+        let why = match &next {
+            None => {
+                // those who are still not verified get another chance, perhaps with new resources
+                self.agent.chat.done.clear();
+                "Claude has been through everyone who can be worked on now. Accept proposals, or add resources, and \
+                 start again to go further."
+            }
+            Some(_) if run.low => "Your Claude plan is running low, so the rest waits. Start again to go on from here.",
+            Some(_) if run.left == 0 => "Start again to go on from here.",
+            Some(id) => {
+                run.left -= 1;
+                run.people += 1;
+                let about = format!("The person: [[{id}]]");
+                let person = reader.project.people.iter().find(|p| p.id == *id);
+                let name = person.map_or(id.clone(), |p| display_name(p).to_string());
+                self.agent.chat.done.push(id.clone());
+                self.agent.chat.session = None;
+                self.ask_with(&name, "person", &about, cx);
+                return Ok(());
+            }
         };
-        let relatives = if living { "are included" } else { "are left out" };
-        let about = format!("The user has decided. Start from: {from}. Relatives who may be alive {relatives}.");
-        self.ask_with("Verify the tree", "tree", &about, cx);
+        self.end_run(why, cx);
         Ok(())
+    }
+
+    /// Says what a run leaves to the user
+    fn end_run(&mut self, why: &str, cx: &mut Context<Self>) {
+        let Some(run) = self.agent.run.take() else { return };
+        let waiting = self.agent.proposals.iter().filter(|p| p.state == State::Waiting).count();
+        let questions = questions(self.agent.chat.items.get(run.since..).unwrap_or_default());
+        let mut text = format!("\n\n**People: {}. Proposals to decide: {waiting}.** {why}", run.people);
+        if !questions.is_empty() {
+            text += "\n\n**Only you can answer or open these:**\n";
+            questions.iter().for_each(|question| text += &format!("\n- {question}"));
+        }
+        self.agent.add(By::Claude, &text);
+        self.agent.keep(&self.dir());
+        cx.notify();
     }
 
     /// Work with the web is for one person, and needs places to search
@@ -374,10 +452,21 @@ impl App {
                 })
                 .detach();
             }
-            Err(e) => self.agent.add(By::Error, &e),
+            Err(e) => {
+                self.agent.add(By::Error, &e);
+                self.break_run(cx);
+            }
         }
         self.agent.keep(&tree);
         cx.notify();
+    }
+
+    /// What was not finished is done again next time
+    fn break_run(&mut self, cx: &mut Context<Self>) {
+        if self.agent.run.is_some() {
+            self.agent.chat.done.pop();
+            self.end_run("The last one was not finished. Start again to go on from there.", cx);
+        }
     }
 
     fn hear(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -389,10 +478,23 @@ impl App {
                 self.agent.add(By::Tool, &tool);
                 self.agent.read_proposals(&tree);
             }
-            Event::Done => self.agent.stop(),
+            Event::Low => {
+                if let Some(run) = &mut self.agent.run {
+                    run.low = true;
+                }
+            }
+            Event::Done => {
+                self.agent.stop();
+                if let Err(e) = self.go_on(cx) {
+                    self.agent.add(By::Error, &e);
+                    self.agent.run = None;
+                }
+            }
             Event::Failed(text) => {
                 self.agent.stop();
                 self.agent.add(By::Error, &text);
+                self.agent.read_proposals(&tree);
+                self.break_run(cx);
                 self.look_for_claude(cx); // perhaps it is signed out
             }
         }
@@ -405,13 +507,15 @@ impl App {
 
     fn stop_claude(&mut self, cx: &mut Context<Self>) {
         self.agent.stop();
+        self.break_run(cx);
         self.agent.keep(&self.dir());
         cx.notify();
     }
 
     fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.agent.stop();
-        self.agent.chat = Chat::default();
+        self.agent.run = None;
+        self.agent.chat = Chat { done: std::mem::take(&mut self.agent.chat.done), ..Chat::default() };
         self.agent.keep(&self.dir());
         cx.notify();
     }
@@ -442,8 +546,7 @@ impl App {
         let empty = agent.chat.items.is_empty();
         let page = div().w_full().max_w(px(760.0)).mx_auto().px_8().py_6().v_flex().gap_4();
         let page = if empty { page.child(self.agent_start(cx)) } else { page.children(self.chat_items(cx)) };
-        let page =
-            page.when(!empty, |page| page.children(self.resource_question(cx)).children(self.living_question(cx)));
+        let page = page.when(!empty, |page| page.children(self.questions(cx)));
         let page = page.when(!empty && !ready && agent.running.is_none(), |page| page.children(self.setup(cx)));
         let scroll = &agent.scroll;
         let chat = div()
@@ -513,9 +616,16 @@ impl App {
             .child(div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("Claude"))
             .child(div().text_color(muted).child(about))
             .children(self.setup(cx))
-            .children(self.resource_question(cx))
-            .children(self.living_question(cx))
+            .children(self.questions(cx))
             .children(tasks)
+    }
+
+    /// What has to be known before a task starts
+    fn questions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let resources = self.resource_question(cx).map(IntoElement::into_any_element);
+        let living = self.living_question(cx).map(IntoElement::into_any_element);
+        let far = self.far_question(cx).map(IntoElement::into_any_element);
+        [resources, living, far].into_iter().flatten().collect()
     }
 
     /// Claude asks for places to search before it starts
@@ -549,9 +659,10 @@ impl App {
              start with the first parents or grandparents who have died.{first}"
         );
         let answer = |id: &'static str, label: &'static str, living: bool| {
-            Button::new(id).label(label).on_click(cx.listener(move |app, _, window, cx| {
-                let outcome = app.verify_tree(living, cx);
-                app.report(outcome, window, cx);
+            Button::new(id).label(label).on_click(cx.listener(move |app, _, _, cx| {
+                app.agent.chat.living = living;
+                (app.agent.asks_living, app.agent.asks_far) = (false, true);
+                cx.notify();
             }))
         };
         let (dead, all) = (
@@ -559,6 +670,23 @@ impl App {
             answer("all", "Include living people", true),
         );
         Some(question("Verify relatives who may be alive too?", text, dead.primary(), all, cx))
+    }
+
+    fn far_question(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.agent.asks_far {
+            return None;
+        }
+        let text = "Claude works alone and asks nothing on the way. Its proposals and questions wait here for you. Each \
+                    person takes some minutes and a part of what your Claude plan allows. You can stop it at any time, \
+                    and it goes on from there when you start it again. Keep Heartwood open and the computer awake.";
+        let answer = |id: &'static str, label: &'static str, people: usize| {
+            Button::new(id).label(label).on_click(cx.listener(move |app, _, window, cx| {
+                let outcome = app.start_run(people, cx);
+                app.report(outcome, window, cx);
+            }))
+        };
+        let (some, all) = (answer("some", "10 people", 10), answer("far", "Until my plan runs low", usize::MAX));
+        Some(question("How far should Claude go?", text.into(), some.primary(), all, cx))
     }
 
     /// What is missing before Claude can be used
@@ -1001,6 +1129,33 @@ mod tests {
         test.act(|window, _| {
             window.find("only-dead");
             window.find("all");
+        });
+
+        // then it goes on by itself, from person to person
+        test.act(|window, cx| window.click("only-dead", cx));
+        test.act(|window, _| assert!(window.try_find("only-dead").is_none()));
+        test.act(|window, cx| window.click("some", cx)); // no Claude in tests
+        test.act(|_, cx| {
+            app.update(cx, |app, cx| {
+                assert!(app.agent.run.is_none() && app.agent.chat.done.is_empty(), "what failed is not done");
+                let reader = Reader::open(&app.dir(), false).unwrap();
+                let since = app.agent.chat.items.len();
+                let run = Run { from: None, left: 5, since, people: 1, low: false };
+                let first = run.next(&reader, &[], &[]).unwrap();
+                let second = run.next(&reader, std::slice::from_ref(&first), &[]).unwrap();
+                assert_ne!(first, second);
+                let waits = Proposal { person: first.clone(), ..Default::default() };
+                assert_eq!(run.next(&reader, &[], &[waits]).unwrap(), second);
+
+                app.agent.run = Some(Run { low: true, ..run });
+                app.agent.chat.done = vec![first];
+                app.agent.add(By::User, "Someone");
+                app.hear(Event::Text("Confirmed.\n- **Question:** Is there a grave in Hull?".into()), cx);
+                app.hear(Event::Done, cx);
+                let last = &app.agent.chat.items.last().unwrap().text;
+                assert!(last.contains("running low") && last.ends_with("\n- Is there a grave in Hull?"), "{last}");
+                assert!(app.agent.run.is_none() && app.agent.chat.done.len() == 1);
+            })
         });
     }
 }

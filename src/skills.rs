@@ -38,6 +38,8 @@ pub fn task(name: &str, about: &str) -> Option<String> {
     let parts = match name {
         "tree" => vec![tree, verify, handwriting],
         "check" => vec![include_str!("skills/check.md")],
+        // one step of "tree" in the window, which chooses the people itself
+        "person" => vec![include_str!("skills/person.md"), verify, handwriting],
         "verify" => vec!["Task: verify one person.\n", verify, handwriting],
         "relatives" => vec![include_str!("skills/relatives.md"), handwriting],
         "read" => vec![include_str!("skills/read.md"), handwriting],

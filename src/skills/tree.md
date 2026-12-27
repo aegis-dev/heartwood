@@ -6,5 +6,6 @@ Task: verify the tree, person by person.
    in Heartwood, or in the settings of the extension.
 2. `next_people` gives the order. Finish one person before the next, in the way described below. Skip someone only if an
    earlier note says that nothing more can be found.
-3. After each person, say in one or two lines what was confirmed, what differs and what is missing.
-4. After three people, stop, name who is next and ask whether to go on.
+3. After each person, say in one or two lines what was confirmed, what differs and what is missing. Then go on with the
+   next without asking.
+4. Keep what only the user can answer or open for one list at the end.

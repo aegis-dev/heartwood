@@ -41,6 +41,8 @@ pub enum Event {
     Text(String),
     /// The name of a tool that is used
     Tool(String),
+    /// The user's plan is nearly used up
+    Low,
     Done,
     Failed(String),
 }
@@ -106,7 +108,7 @@ pub struct Question<'a> {
 
 /// Asks, and returns the events of the answer with the running program, which can be stopped
 pub fn ask(question: &Question) -> Result<(Receiver<Event>, Child), String> {
-    let program = find().ok_or("Claude Code is not installed.")?;
+    let program = find().filter(|_| !cfg!(test)).ok_or("Claude Code is not installed.")?;
     let this = std::env::current_exe().map_err(|e| format!("Could not find Heartwood itself: {e}"))?;
     start(&program, &this, question)
 }
@@ -204,6 +206,10 @@ fn events_in(line: &str) -> Vec<Event> {
             let tools = blocks.filter(|block| block["type"] == "tool_use");
             tools.map(|tool| Event::Tool(text(&tool["name"]).trim_start_matches("mcp__heartwood__").into())).collect()
         }
+        ("rate_limit_event", _) => {
+            let status = &line["rate_limit_info"]["status"];
+            if status == "allowed_warning" || status == "rejected" { vec![Event::Low] } else { Vec::new() }
+        }
         ("result", _) if line["is_error"].as_bool().unwrap_or(false) => {
             let errors = line["errors"].as_array().into_iter().flatten().map(text).collect::<Vec<_>>().join(" ");
             let said = Some(text(&line["result"])).filter(|said| !said.is_empty()).unwrap_or(errors);
@@ -241,6 +247,8 @@ mod tests {
                 r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__heartwood__check_tree"}]}}"#,
                 vec![Event::Tool("check_tree".into())],
             ),
+            (r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}"#, vec![]),
+            (r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}"#, vec![Event::Low]),
             (r#"{"type":"result","subtype":"success","is_error":false,"result":"Hi"}"#, vec![Event::Done]),
             (
                 r#"{"type":"result","subtype":"success","is_error":true,"result":"Not signed in"}"#,

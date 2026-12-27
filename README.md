@@ -45,9 +45,10 @@ Click someone to open them in the panel on the right.
 The third view on the left lets Claude check the tree and search for records. You need [Claude Code](https://code.claude.com/docs/en/setup)
 on the computer, signed in with your own Claude account. Heartwood starts it and never sees the account.
 
-- "Verify the tree" is the first thing to do after an import. Claude goes through the tree one person at a time, from the
-  first ancestors who have died, and stops every few people to ask whether to go on. Whether to include relatives who
-  may be alive is your choice.
+- "Verify and grow the tree" is the first thing to do after an import. Claude goes from person to person on its own, from
+  the first ancestors who have died, and proposes evidence and missing parents. Whether to include relatives who may be
+  alive is your choice. It stops after ten people or when your Claude plan runs low, lists what only you can answer or
+  open, and goes on from there the next time.
 - "Check the tree" looks for impossible dates, people who are in the tree twice and facts without a source.
 - "Verify" and "Find relatives" search for the records of one person. Click the person in the tree, then the robot above
   the name.
