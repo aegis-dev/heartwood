@@ -41,8 +41,8 @@ Words
 
 Where to search
 - https://www.genmetrika.eu: scanned church books by parish, lists of parishioners and nobles, inventories of estates, a
-  guide to manors, and dictionaries: given names in /vardu_zodynas1.html, others in /zinynai_ir_zodynai.html. Books in
-  DjVu are for the user to open.
+  guide to manors, and dictionaries: given names in /vardu_zodynas1.html, others in /zinynai_ir_zodynai.html. Many
+  books are DjVu files of a hundred megabytes and more, so the first page takes a while.
 - https://www.metrikai.lt: index of church records by surname and parish, the quickest way to a year. It does not allow
   programs, so give the user the finished address: https://metrikai.lt/?F6=Simno+RKB&title=Petrauskas (parish in the
   genitive with RKB, then the surname).

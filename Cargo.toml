@@ -7,6 +7,7 @@ description = "A desktop viewer for family trees kept as Markdown files"
 
 [dependencies]
 base64 = "0.23"
+djvu-rs = "0.46"
 encoding_rs = "0.8"
 gpui-kit = { version = "1.1", default-features = false, features = ["assets", "component", "gpui-pre", "x11"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }

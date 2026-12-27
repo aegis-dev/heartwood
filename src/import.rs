@@ -218,12 +218,15 @@ fn front_matter(p: &Person, g: &Gedcom, names: &HashMap<String, String>) -> Stri
 /// Copies a file into media/, named after what it belongs to
 pub fn add_file(dir: &Path, name: &str, source: &Path) -> Result<String, String> {
     let ext = source.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default();
-    add_file_as(&dir.join("media"), name, &ext, source).map(|name| format!("media/{name}"))
+    add_file_as(&dir.join("media"), name, &ext, open(source)?).map(|name| format!("media/{name}"))
 }
 
-/// The same into any folder. Returns the name, which gets a number if it is taken.
-pub fn add_file_as(folder: &Path, name: &str, ext: &str, source: &Path) -> Result<String, String> {
-    let mut from = File::open(source).map_err(|e| format!("Could not read {}: {e}", source.display()))?;
+pub fn open(path: &Path) -> Result<File, String> {
+    File::open(path).map_err(|e| format!("Could not read {}: {e}", path.display()))
+}
+
+/// The same from anywhere into any folder. Returns the name, which gets a number if it is taken.
+pub fn add_file_as(folder: &Path, name: &str, ext: &str, mut from: impl Read) -> Result<String, String> {
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     for name in project::numbered(name).map(|name| name + ext) {
         // never over an existing file

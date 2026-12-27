@@ -306,11 +306,12 @@ impl App {
     /// Claude gets a copy of the file, which can be cleared in Preferences
     fn read_document(&mut self, file: &Path, cx: &mut Context<Self>) -> Outcome {
         let ending = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if ending != "pdf" && !IMAGE_TYPES.contains(&ending.as_str()) {
-            return Err(format!("Claude can read PDF files and pictures ({}).", IMAGE_TYPES.join(", ")));
+        if !["pdf", "djvu", "djv"].contains(&&*ending) && !IMAGE_TYPES.contains(&ending.as_str()) {
+            return Err(format!("Claude can read PDF and DjVu files and pictures ({}).", IMAGE_TYPES.join(", ")));
         }
         let name = project::file_name(&file.file_stem().unwrap_or_default().to_string_lossy());
-        let name = import::add_file_as(&web::documents_dir(&self.dir())?, &name, &format!(".{ending}"), file)?;
+        let name =
+            import::add_file_as(&web::documents_dir(&self.dir())?, &name, &format!(".{ending}"), import::open(file)?)?;
         let about = format!("The document: {name}");
         self.ask_with(&format!("Read {name}"), "read", &about, cx);
         Ok(())
@@ -345,6 +346,7 @@ impl App {
                 text,
                 session: chat.session.as_deref(),
                 living: chat.living,
+                model: None,
             })
         });
         match started {

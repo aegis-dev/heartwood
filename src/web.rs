@@ -4,6 +4,7 @@
 use crate::project::Resource;
 use crate::research::hash;
 use crate::settings::local_dir;
+use djvu_rs::{DjVuDocument, djvu_render::RenderOptions, djvu_render::render_pixmap};
 use encoding_rs::Encoding;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader, Limits};
@@ -20,7 +21,11 @@ use url::Url;
 /// Between two requests to one site, unless its robots.txt asks for more
 const PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_PAUSE: Duration = Duration::from_secs(120);
-const LARGEST_FILE: u64 = 80 << 20;
+/// A scanned church book can have hundreds of megabytes
+const LARGEST_FILE: u64 = if cfg!(test) { 1 << 20 } else { 600 << 20 };
+const LARGEST_SIDE: f32 = 8000.0;
+/// How a DjVu file begins
+const DJVU: &[u8] = b"AT&TFORM";
 /// Characters of a text and pixels of a picture that Claude gets at once
 const PART: usize = 30_000;
 const VIEW: u32 = 1568;
@@ -153,7 +158,9 @@ struct Answer {
 fn request(url: &Url) -> Result<Answer, String> {
     static CLIENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         let config = ureq::Agent::config_builder().user_agent(AGENT).max_redirects(0).http_status_as_error(false);
-        config.timeout_global(Some(Duration::from_secs(90))).build().into()
+        let config = config.timeout_connect(Some(Duration::from_secs(30)));
+        let config = config.timeout_recv_response(Some(Duration::from_secs(60)));
+        config.timeout_recv_body(Some(Duration::from_secs(20 * 60))).build().into()
     });
     let failed = |e| match e {
         ureq::Error::BodyExceedsLimit(_) => format!(
@@ -171,20 +178,12 @@ fn request(url: &Url) -> Result<Answer, String> {
     Ok(Answer { status: answer.status().as_u16(), kind, charset, location, body })
 }
 
-/// Many scanned books are in this format, which few programs read and this one doesn't
-const DJVU: &str = "This is a DjVu book, which Heartwood cannot show. Look for the same records in another form first. If \
-                    there are none, tell the user the address and the pages that matter. They can open the book in a \
-                    DjVu reader such as SumatraPDF, save those pages as pictures and attach them.";
-
 /// Opens a page, or takes it from what was fetched before
 pub fn open(tree: &Path, resources: &[Resource], url: &str, again: bool) -> Result<Page, String> {
     let first = address(url)?;
     allowed(resources, &first)?;
     if !again && let Some(page) = kept(tree, url) {
         return Ok(page);
-    }
-    if [".djvu", ".djv"].iter().any(|end| first.path().to_lowercase().ends_with(end)) {
-        return Err(DJVU.into());
     }
     let mut at = first.clone();
     for _ in 0..6 {
@@ -324,7 +323,7 @@ pub fn show(page: &Page, part: usize) -> Result<Vec<Shown>, String> {
     }
 }
 
-/// A picture or a PDF, whatever its name says
+/// A picture or a book, whatever its name says
 pub fn show_file(bytes: &[u8], part: usize) -> Result<Vec<Shown>, String> {
     let (mut about, mut picture) = decoded(bytes, part)?;
     if picture.width().max(picture.height()) > VIEW {
@@ -385,26 +384,60 @@ pub fn zoom(bytes: &[u8], zoom: &Zoom) -> Result<Vec<Shown>, String> {
     Ok(shown)
 }
 
-/// The picture in a file, or on a page of a PDF, and what there is to say about it
+/// A file with many pages: a PDF or a DjVu book
+pub fn is_book(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%PDF") || bytes.starts_with(DJVU)
+}
+
+/// One page of a book as a JPEG, to keep it without the others
+pub fn page_of(bytes: &[u8], part: usize) -> Result<Vec<u8>, String> {
+    if bytes.starts_with(DJVU) { jpeg_of(&decoded(bytes, part)?.1) } else { Ok(scan(bytes, part)?.0.to_vec()) }
+}
+
+/// The picture in a file, or on a page of a book, and what there is to say about it
 fn decoded(bytes: &[u8], part: usize) -> Result<(String, DynamicImage), String> {
-    if bytes.starts_with(b"AT&TFORM") {
-        return Err(DJVU.into());
+    let (page, picture) = if bytes.starts_with(DJVU) {
+        // it reads what strangers made, and a mistake in it must not end the conversation
+        let read = std::panic::catch_unwind(|| djvu(bytes, part.max(1)));
+        let (picture, count) = read.unwrap_or_else(|_| Err("This DjVu book is damaged.".into()))?;
+        (format!("Page {} of {count} in the DjVu book. ", part.max(1)), picture)
+    } else if bytes.starts_with(b"%PDF") {
+        let (scan, count) = scan(bytes, part)?;
+        (format!("Picture {} of {count} in the PDF, usually one a page. ", part.max(1)), picture(scan)?)
+    } else {
+        (String::new(), picture(bytes)?)
+    };
+    Ok((format!("{page}It is {} × {}.", picture.width(), picture.height()), picture))
+}
+
+/// A page of a DjVu book, and how many there are
+fn djvu(bytes: &[u8], number: usize) -> Result<(DynamicImage, usize), String> {
+    let failed = |e: &dyn std::fmt::Display| format!("This DjVu book can't be read: {e}.");
+    let book = DjVuDocument::parse(bytes).map_err(|e| failed(&e))?;
+    let count = book.page_count();
+    if number > count {
+        return Err(format!("This book has only {count} pages."));
     }
-    if !bytes.starts_with(b"%PDF") {
-        let picture = picture(bytes)?;
-        return Ok((format!("The picture is {} × {}.", picture.width(), picture.height()), picture));
-    }
-    let scans = scans(bytes);
+    let page = book.page(number - 1).map_err(|e| failed(&e))?;
+    let (width, height) = (u32::from(page.width()), u32::from(page.height()));
+    let scale = (LARGEST_SIDE / width.max(height).max(1) as f32).min(1.0);
+    let size = |length: u32| ((length as f32 * scale) as u32).max(1);
+    let options = RenderOptions { width: size(width), height: size(height), ..Default::default() };
+    let page = render_pixmap(page, &options).map_err(|e| failed(&e))?;
+    let picture = image::RgbaImage::from_raw(page.width, page.height, page.data).ok_or("This page can't be shown.")?;
+    Ok((picture.into(), count))
+}
+
+/// A photograph in a PDF, and how many there are
+fn scan(pdf: &[u8], part: usize) -> Result<(&[u8], usize), String> {
+    let scans = scans(pdf);
     if scans.is_empty() {
         return Err("This PDF has no photographs in it that can be shown here. Ask the user to save the page that \
                     matters as a picture and attach that."
             .into());
     }
-    let number = part.max(1);
-    let scan = scans.get(number - 1).ok_or_else(|| format!("This PDF has only {} pictures.", scans.len()))?;
-    let picture = picture(scan)?;
-    let (count, width, height) = (scans.len(), picture.width(), picture.height());
-    Ok((format!("Picture {number} of {count} in the PDF, usually one a page. It is {width} × {height}."), picture))
+    let scan = scans.get(part.max(1) - 1).ok_or_else(|| format!("This PDF has only {} pictures.", scans.len()))?;
+    Ok((scan, scans.len()))
 }
 
 /// The photographs in a PDF, in the order of the file: scanned books are one JPEG a page, stored as it is
@@ -636,8 +669,6 @@ pub mod tests {
         assert!(open("/private/1").unwrap_err().contains("asks programs"));
         assert!(open("/none").unwrap_err().contains("404"));
         assert!(open("/large").unwrap_err().contains("larger than"));
-        assert!(open("/book.DjVu").unwrap_err().contains("DjVu reader"));
-        assert!(!asked.lock().unwrap().iter().any(|path| path.contains("book")), "it is not even fetched");
         assert!(self::open(dir.path(), &resources, "http://example.org/", false).unwrap_err().contains("not among"));
 
         clear(&local_dir(dir.path()).unwrap()).unwrap();
@@ -687,6 +718,28 @@ pub mod tests {
         );
     }
 
+    /// A white page with a black square at the top left, by the encoder of the same library
+    pub fn djvu_book() -> Vec<u8> {
+        let mut page = djvu_rs::Pixmap::white(600, 900);
+        for (x, y) in (100..200).flat_map(|x| (100..200).map(move |y| (x, y))) {
+            page.set_rgb(x, y, 0, 0, 0);
+        }
+        djvu_rs::djvu_encode::PageEncoder::from_pixmap(&page).encode().unwrap()
+    }
+
+    #[test]
+    fn djvu_books() {
+        let book = djvu_book();
+        let [Shown::Text(about), Shown::Picture(page)] = &show_file(&book, 1).unwrap()[..] else { panic!() };
+        assert!(about.contains("Page 1 of 1") && about.contains("600 × 900"), "{about}");
+        let page = image::load_from_memory(page).unwrap().to_luma8();
+        assert!(page.get_pixel(150, 150)[0] < 60 && page.get_pixel(400, 400)[0] > 200);
+        assert!(show_file(&book, 2).unwrap_err().contains("only 1"));
+        for end in (0..book.len()).step_by(book.len() / 20) {
+            show_file(&book[..end], 1).ok(); // whatever is damaged, it answers
+        }
+    }
+
     #[test]
     fn pictures_and_scanned_books() {
         let scan = jpeg(2400, 1200);
@@ -700,6 +753,7 @@ pub mod tests {
         assert_eq!(image::load_from_memory(whole).unwrap().width(), VIEW);
         assert!(show_file(b"%PDF-1.4 text only", 1).is_err());
         assert!(show_file(b"AT&TFORM", 1).is_err());
+        assert!(page_of(&pdf, 2).unwrap().starts_with(&scan));
         assert!(show_file(&pdf, 3).is_err());
 
         let slices = |area: [f32; 4], times: f32, from: usize| {

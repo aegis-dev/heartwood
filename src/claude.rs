@@ -83,6 +83,8 @@ pub struct Question<'a> {
     pub session: Option<&'a str>,
     /// May living people be named?
     pub living: bool,
+    /// Another model than the one that Claude Code would take
+    pub model: Option<&'a str>,
 }
 
 /// Asks, and returns the events of the answer with the running program, which can be stopped
@@ -114,6 +116,9 @@ fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<E
         .arg(&config)
         .arg("--system-prompt-file")
         .arg(&rules);
+    if let Some(model) = question.model {
+        command.args(["--model", model]);
+    }
     if let Some(session) = question.session {
         command.args(["--resume", session]);
     }
@@ -226,8 +231,14 @@ mod tests {
             std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
             let work = dir.path().join("work");
-            let question =
-                Question { tree: Path::new("/a tree"), dir: &work, text: "Hi\nyou", session: Some("7"), living: false };
+            let question = Question {
+                tree: Path::new("/a tree"),
+                dir: &work,
+                text: "Hi\nyou",
+                session: Some("7"),
+                living: false,
+                model: Some("haiku"),
+            };
             let (events, mut child) = start(&program, Path::new("/app"), &question).unwrap();
             let events: Vec<Event> = events.iter().collect();
             child.wait().unwrap();
@@ -241,7 +252,7 @@ mod tests {
     }
 
     /// What the real Claude answers about the invented family
-    fn ask_real_claude(text: &str, resource: Option<&str>) -> Vec<Event> {
+    fn ask_real_claude(text: &str, resource: Option<&str>, model: Option<&str>, file: Option<&Path>) -> Vec<Event> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let dir = tempfile::tempdir().unwrap();
         let (tree, work) = (dir.path().join("Oakley family"), dir.path().join("work"));
@@ -251,9 +262,13 @@ mod tests {
             std::fs::create_dir(tree.join("resources")).unwrap();
             std::fs::write(tree.join("resources/Place.md"), format!("---\nurl: {url}\n---\n")).unwrap();
         }
+        if let Some(file) = file {
+            let name = crate::import::add_file(&tree, "page", file).unwrap();
+            std::fs::write(tree.join("sources/Page.md"), format!("---\nfile: {name}\n---\n")).unwrap();
+        }
         assert_eq!(status(), Status::Ready);
         let this = root.join("target/debug").join(format!("heartwood{}", std::env::consts::EXE_SUFFIX));
-        let question = Question { tree: &tree, dir: &work, text, session: None, living: false };
+        let question = Question { tree: &tree, dir: &work, text, session: None, living: false, model };
         let (events, mut child) = start(&find().unwrap(), &this, &question).unwrap();
         let events: Vec<Event> = events.iter().collect();
         child.wait().unwrap();
@@ -271,7 +286,7 @@ mod tests {
     #[test]
     #[ignore = "asks Claude with the account that is signed in"]
     fn real_claude_checks_a_tree() {
-        let events = ask_real_claude(&crate::skills::task("check", "").unwrap(), None);
+        let events = ask_real_claude(&crate::skills::task("check", "").unwrap(), None, None, None);
         assert!(events.contains(&Event::Tool("check_tree".into())));
     }
 
@@ -281,7 +296,24 @@ mod tests {
         let text = "Try out the resource \"Place\": find a handwritten page of a register there that is a picture or a PDF, \
                     zoom in on one entry, and read its names letter by letter. Tell me the address, the entry and which \
                     letters are doubtful. Open at most eight pages.";
-        let events = ask_real_claude(text, Some("https://genmetrika.eu"));
+        let events = ask_real_claude(text, Some("https://genmetrika.eu"), None, None);
+        assert!(events.contains(&Event::Tool("zoom".into())));
+    }
+
+    /// To compare how models read: `HEARTWOOD_MODEL=haiku HEARTWOOD_FILE=page.jpg HEARTWOOD_ASK="Entry 46" cargo test
+    /// real_claude_reads -- --ignored --nocapture`
+    #[test]
+    #[ignore = "asks Claude with the account that is signed in"]
+    fn real_claude_reads() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let (model, file) = (var("HEARTWOOD_MODEL"), var("HEARTWOOD_FILE"));
+        let text = format!(
+            "{}\nThe document: page. It is the file of the source \"Page\", so `read_source` tells its name. Read only \
+             this, without looking anything up on the web: {}",
+            include_str!("skills/handwriting.md"),
+            var("HEARTWOOD_ASK")
+        );
+        let events = ask_real_claude(&text, None, Some(&model), Some(Path::new(&file)));
         assert!(events.contains(&Event::Tool("zoom".into())));
     }
 }

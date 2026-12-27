@@ -55,7 +55,7 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
   names letter by letter. For records of Lithuania and its neighbours it has a guide to the languages, names and archives.
 - What it finds about a life, such as work, homes, estate, property and photos, goes under `## Life events` in the
   person's file, each with its source.
-- "Read a document" reads a photo, a scan or a scanned PDF of a record. You can also just ask something.
+- "Read a document" reads a photo, a scan, or a page of a scanned PDF or DjVu book. You can also just ask something.
 - Claude changes nothing. It proposes changes, each with its reason and its evidence, and you accept or reject them
   one by one. An accepted one can be undone as long as nobody has edited the files since.
 - What Claude reads is sent to Anthropic. People who may be alive (no death, and born less than 110 years ago or at an
@@ -67,7 +67,8 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
   to open: download the page and let Claude read it.
 - Claude Code gets no other tools here: no shell, no files.
 - What Claude looked at is kept on the computer, so that nothing is fetched twice. Preferences, "Storage", shows how much
-  it is and clears it. A scan that proves an accepted fact is copied into the tree.
+  it is and clears it. A scan that proves an accepted fact is copied into the tree, and of a
+  book only the page.
 - The chat and the proposals stay on the computer, in `heartwood/trees` in the local application data
   (`%LOCALAPPDATA%` on Windows). Claude's research notes go to `research/` in the tree.
 

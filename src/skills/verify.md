@@ -5,7 +5,7 @@ How to verify one person:
    on purpose, so think before you open one.
 3. Compare every claim with the record: name, dates, places, parents, partner. Where records differ, the one written
    closer to the event is more reliable.
-4. Propose corrections, missing facts, findings and evidence. As `url`, give the picture or PDF itself, so that Heartwood
-   keeps a copy.
+4. Propose corrections, missing facts, findings and evidence. As `url`, give the picture or book itself, and as `part` the
+   page of a book, so that Heartwood keeps a copy.
 5. Say what was confirmed, what differs and what is open. If only the user can open a site, tell them exactly what to look
    for: site, place, year, kind of record, name.

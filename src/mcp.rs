@@ -70,6 +70,7 @@ fn tools() -> Value {
         "quote": {"type": "string", "description": "The original words"},
         "url": {"type": "string", "description": "The page, picture or PDF where it can be seen"},
         "file": {"type": "string", "description": "The name of the attached document, if it is from one"},
+        "part": {"type": "integer", "minimum": 1, "description": "The page, if the url or file is a PDF or DjVu book"},
         });
         all.as_object_mut().unwrap().extend(properties.as_object().unwrap().clone());
         json!({"type": "array", "items": {"type": "object", "required": required, "properties": all}})
@@ -101,7 +102,7 @@ fn tools() -> Value {
     let area = json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description":
         "Left, top, right and bottom in percent of the whole picture"});
     let guides: Vec<String> = skills::GUIDES.iter().map(|(name, about, _)| format!("{name}: {about}")).collect();
-    let part = json!({"type": "integer", "minimum": 1, "description": "Which part of a long text, or page of a PDF"});
+    let part = json!({"type": "integer", "minimum": 1, "description": "Which part of a long text, or page of a PDF or DjVu book"});
     json!([
         tool(
             "find_people",
@@ -144,7 +145,7 @@ fn tools() -> Value {
         ),
         tool(
             "open_page",
-            "Open a web page, a picture or a scanned PDF on the site of a resource. Pages are kept, so opening one \
+            "Open a web page, a picture or a scanned PDF or DjVu book on the site of a resource. Pages are kept, so opening one \
             again costs nothing.",
             &["url"],
             json!({"url": {"type": "string"}, "part": part,
@@ -152,13 +153,13 @@ fn tools() -> Value {
         ),
         tool(
             "open_document",
-            "Open a picture or a scanned PDF that the user attached, or the file of a source.",
+            "Open a picture or a scanned PDF or DjVu book that the user attached, or the file of a source.",
             &["name"],
             json!({"name": {"type": "string"}, "part": part})
         ),
         tool(
             "zoom",
-            "Read handwriting or small print: cuts an area of a picture or PDF page into enlarged slices that overlap.",
+            "Read handwriting or small print: cuts an area of a picture or a page of a book into enlarged slices that overlap.",
             &["area"],
             json!({"url": {"type": "string", "description": "A page that open_page has shown"},
                 "name": {"type": "string", "description": "Or a document, as for open_document"},
@@ -461,6 +462,9 @@ fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal,
         if !item.file.is_empty() && !attached {
             return Err(format!("There is no attached document \"{}\".", item.file));
         }
+        if item.lacks_page(&reader.project.path) {
+            return Err(format!("{key}: give the page of the book as part, so that Heartwood keeps it."));
+        }
         item.source = match reader.find_source(&item.source) {
             Some(source) => source.id.clone(),
             None if !clean(&item.source).is_empty() && (attached || elsewhere || item.url.starts_with("http")) => {
@@ -696,6 +700,18 @@ mod tests {
         assert!(call(&server, "propose", born).1);
         proposals::accept(tree, proposals::list(tree).remove(1)).unwrap();
         assert_eq!(std::fs::read(tree.join("media/Hull 1926.jpg")).unwrap(), scan);
+
+        // of a book, only the page
+        std::fs::create_dir_all(web::documents_dir(tree).unwrap()).unwrap();
+        std::fs::write(web::documents_dir(tree).unwrap().join("Book.djvu"), web::tests::djvu_book()).unwrap();
+        assert!(call(&server, "zoom", json!({"name": "Book.djvu", "area": [0, 0, 50, 50]})).0.contains("Page 1 of 1"));
+        let mut buried = json!({"person": "Edith Marsh", "facts": {"deathplace": "Hull"}, "reason": "x",
+            "evidence": [{"fact": "deathplace", "source": "Burials", "file": "Book.djvu"}], "confidence": "likely"});
+        assert!(call(&server, "propose", buried.clone()).0.contains("as part"));
+        buried["evidence"][0]["part"] = json!(1);
+        assert!(call(&server, "propose", buried).1);
+        proposals::accept(tree, proposals::list(tree).remove(2)).unwrap();
+        assert!(std::fs::read(tree.join("media/Burials.jpg")).unwrap().starts_with(b"\xff\xd8"));
 
         assert!(call(&server, "read_source", json!({"id": "Hull 1926"})).0.contains("file: media/Hull 1926.jpg"));
         assert!(call(&server, "open_document", json!({"name": "media/Hull 1926.jpg"})).1);

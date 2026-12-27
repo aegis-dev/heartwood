@@ -8,6 +8,7 @@ use crate::settings::local_dir;
 use crate::{import, web};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// What can be proposed about a person, and what it is called on the screen
@@ -93,6 +94,8 @@ pub struct Evidence {
     pub url: String,
     /// The name of a document that the user attached
     pub file: String,
+    /// The page of a book, from 1
+    pub part: usize,
 }
 
 /// A file before and after, for undoing
@@ -112,9 +115,16 @@ fn plain(text: &str) -> String {
     clean(&text.replace("[[", "[").replace("]]", "]"))
 }
 
+/// Enough to tell what a file is
+fn start_of(path: &Path) -> Vec<u8> {
+    let mut start = Vec::new();
+    fs::File::open(path).and_then(|file| file.take(16).read_to_end(&mut start)).ok();
+    start
+}
+
 impl Evidence {
-    /// The picture or document that shows it, with the ending of its name
-    fn scan(&self, tree: &Path) -> Option<(PathBuf, String)> {
+    /// Where the picture or document that shows it was kept, with the ending of its name
+    fn kept(&self, tree: &Path) -> Option<(PathBuf, String)> {
         if !self.file.is_empty() {
             let path = web::documents_dir(tree).ok()?.join(project::file_name(&self.file));
             let ending = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
@@ -125,10 +135,28 @@ impl Evidence {
             "image/jpeg" => ".jpg",
             "image/png" => ".png",
             "image/webp" => ".webp",
-            "application/pdf" => ".pdf",
+            _ if web::is_book(&start_of(&page.body)) => "",
             _ => return None,
         };
         Some((page.body, ending.into()))
+    }
+
+    /// Is it on a page of a book, and nobody knows on which?
+    pub fn lacks_page(&self, tree: &Path) -> bool {
+        self.part == 0 && self.kept(tree).is_some_and(|(path, _)| web::is_book(&start_of(&path)))
+    }
+
+    /// What is worth keeping in the tree, with the ending of its name. Of a book, only the page.
+    fn scan(&self, tree: &Path) -> Result<Option<(Vec<u8>, String)>, String> {
+        let Some((path, ending)) = self.kept(tree) else { return Ok(None) };
+        let bytes = fs::read(&path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+        if !web::is_book(&bytes) {
+            return Ok(Some((bytes, ending)));
+        }
+        if self.part == 0 {
+            return Ok(None);
+        }
+        Ok(web::page_of(&bytes, self.part).ok().map(|page| (page, ".jpg".into())))
     }
 
     /// "Born: [[Hull parish register]], p. 12: "..."", with the source's id and a scan in the project. A finding looks
@@ -272,7 +300,7 @@ fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
 
     let (mut lines, mut life) = (Vec::new(), Vec::new());
     let mut made: Vec<(String, String)> = Vec::new();
-    let mut scans: Vec<(PathBuf, String)> = Vec::new();
+    let mut scans: Vec<((Option<PathBuf>, usize), String)> = Vec::new();
     let proofs = proposal.evidence.iter().map(|evidence| (evidence, false));
     for (evidence, finding) in proofs.chain(proposal.findings.iter().map(|finding| (finding, true))) {
         let wanted = project::key(&evidence.source);
@@ -291,12 +319,15 @@ fn apply(proposal: &Proposal, changes: &mut Changes) -> Result<(), String> {
         };
         // a copy in the tree, because a website can go away and the pages that were fetched can be cleared
         let mut scan = None;
-        if let Some((from, ending)) = evidence.scan(tree) {
-            let known = scans.iter().find(|(path, _)| *path == from).map(|(_, copy)| copy.clone());
-            let copy = match known {
-                Some(copy) => copy,
-                None => {
-                    let name = import::add_file_as(&tree.join("media"), &source, &ending, &from)?;
+        let from = (evidence.kept(tree).map(|(path, _)| path), evidence.part);
+        let known = scans.iter().find(|(known, _)| *known == from).map(|(_, copy)| copy.clone());
+        let new = if known.is_none() { evidence.scan(tree)? } else { None };
+        if known.is_some() || new.is_some() {
+            let copy = match (known, new) {
+                (Some(copy), _) => copy,
+                (None, new) => {
+                    let (bytes, ending) = new.unwrap_or_default();
+                    let name = import::add_file_as(&tree.join("media"), &source, &ending, &bytes[..])?;
                     changes.copied.push(tree.join("media").join(&name));
                     format!("media/{name}")
                 }
