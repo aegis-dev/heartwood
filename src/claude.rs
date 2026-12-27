@@ -298,6 +298,9 @@ mod tests {
         let (tree, work) = (dir.path().join("Oakley family"), dir.path().join("work"));
         std::fs::create_dir(&tree).unwrap();
         crate::import::import(&tree, &root.join("tests/data/oakley.ged")).unwrap();
+        // she is in the register of Šilalė, and nothing is known of her parents
+        let heva = "---\nname: Heva Stanikaitė\nsex: F\nborn: ABT 1673\nbirthplace: Kūtymai, Šilalė\n---\n";
+        std::fs::write(tree.join("people/Heva Stanikaitė.md"), heva).unwrap();
         if let Some(url) = resource {
             std::fs::create_dir(tree.join("resources")).unwrap();
             std::fs::write(tree.join("resources/Place.md"), format!("---\nurl: {url}\n---\n")).unwrap();
@@ -317,6 +320,9 @@ mod tests {
                 Event::Text(text) => print!("{text}"),
                 other => println!("\n{other:?}"),
             }
+        }
+        for proposal in crate::proposals::list(&tree) {
+            println!("{}", serde_json::to_string_pretty(&proposal).unwrap());
         }
         assert_eq!(events.last(), Some(&Event::Done));
         events
@@ -348,6 +354,16 @@ mod tests {
         let events = ask_real_claude(&text, Some("https://genmetrika.eu"), None, None);
         let sent = events.iter().position(|event| *event == Event::Tool("Agent".into())).expect("no searcher");
         assert!(events[sent..].contains(&Event::Tool("zoom".into())));
+    }
+
+    /// One step of a run through the tree
+    #[test]
+    #[ignore = "asks Claude with the account that is signed in, and a website"]
+    fn real_claude_works_alone() {
+        let text = crate::skills::task("person", "The person: [[Heva Stanikaitė]]").unwrap()
+            + "\nThe user's note: https://genmetrika.eu/djvu_metr/silales_gimimo_1672-1688.djvu, pages 18 to 20.";
+        let events = ask_real_claude(&text, Some("https://genmetrika.eu"), None, None);
+        assert!(events.contains(&Event::Tool("propose".into())));
     }
 
     /// To compare how models read: `HEARTWOOD_MODEL=haiku HEARTWOOD_FILE=page.jpg HEARTWOOD_ASK="Entry 46" cargo test
