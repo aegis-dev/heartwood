@@ -57,5 +57,6 @@ Where to search
 - https://pavardes.lki.lt: dictionary of surnames with their origin and where they are common. Use it to check a surname
   that you read, never to choose between two readings by itself.
 - https://www.cemety.lt: graves by surname, often with photos.
-- https://geneteka.genealodzy.pl: Polish index of church records with a part for Lithuania.
+- https://geneteka.genealodzy.pl: Polish index of church records with a part for Lithuania. It asks for two
+  minutes between pages.
 - https://www.geni.com: family trees made by others, for the user to open. They are hints, not evidence.

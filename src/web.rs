@@ -19,7 +19,7 @@ use url::Url;
 
 /// Between two requests to one site, unless its robots.txt asks for more
 const PAUSE: Duration = Duration::from_secs(2);
-const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+const LONGEST_PAUSE: Duration = Duration::from_secs(120);
 const LARGEST_FILE: u64 = 80 << 20;
 /// Characters of a text and pixels of a picture that Claude gets at once
 const PART: usize = 30_000;
@@ -234,8 +234,9 @@ fn wait(dir: &Path, pause: Duration) {
 // ---------- robots.txt ----------
 
 struct Robots {
-    /// Whether a rule allows, and its pattern
-    rules: Vec<(bool, String)>,
+    /// Whether a rule allows, and its pattern. First those for every program, then those for Claude: a site that
+    /// turns Claude away has to be respected, although Heartwood does the asking.
+    rules: [Vec<(bool, String)>; 2],
     pause: Duration,
 }
 
@@ -254,27 +255,30 @@ fn robots(dir: &Path, url: &Url) -> Robots {
 
 impl Robots {
     fn read(text: &str) -> Self {
-        let mut robots = Robots { rules: Vec::new(), pause: PAUSE };
-        let (mut ours, mut naming) = (false, false);
+        let mut robots = Robots { rules: Default::default(), pause: PAUSE };
+        let (mut ours, mut naming) = ([false; 2], false);
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or_default();
             let Some((key, value)) = line.split_once(':') else { continue };
             let (key, value) = (key.trim().to_lowercase(), value.trim());
             if key == "user-agent" {
                 // several names can share the rules below them
-                let named = value == "*" || value.eq_ignore_ascii_case("heartwood");
-                ours = named || naming && ours;
+                let name = value.to_lowercase();
+                let named = [name == "*" || name == "heartwood", name.contains("claude") || name.contains("anthropic")];
+                ours = [0, 1].map(|i| named[i] || naming && ours[i]);
                 naming = true;
                 continue;
             }
             naming = false;
             match key.as_str() {
-                "allow" | "disallow" if ours && !value.is_empty() => {
-                    robots.rules.push((key == "allow", value.to_string()));
+                "allow" | "disallow" if !value.is_empty() => {
+                    for (rules, _) in robots.rules.iter_mut().zip(ours).filter(|(_, ours)| *ours) {
+                        rules.push((key == "allow", value.to_string()));
+                    }
                 }
-                "crawl-delay" if ours => {
+                "crawl-delay" if ours.contains(&true) => {
                     let seconds = value.parse::<f32>().ok().filter(|s| (0.0..=3600.0).contains(s)).unwrap_or(0.0);
-                    robots.pause = Duration::from_secs_f32(seconds).clamp(PAUSE, LONGEST_PAUSE);
+                    robots.pause = Duration::from_secs_f32(seconds).clamp(robots.pause, LONGEST_PAUSE);
                 }
                 _ => {}
             }
@@ -290,8 +294,10 @@ impl Robots {
             let pattern = regex::escape(pattern.trim_end_matches('$')).replace("\\*", ".*");
             Regex::new(&format!("^{pattern}{end}")).is_ok_and(|pattern| pattern.is_match(path))
         };
-        let rules = self.rules.iter().filter(|(_, pattern)| fits(pattern));
-        rules.max_by_key(|(allow, pattern)| (pattern.len(), *allow)).is_none_or(|(allow, _)| *allow)
+        self.rules.iter().all(|rules| {
+            let rules = rules.iter().filter(|(_, pattern)| fits(pattern));
+            rules.max_by_key(|(allow, pattern)| (pattern.len(), *allow)).is_none_or(|(allow, _)| *allow)
+        })
     }
 }
 
@@ -663,6 +669,9 @@ pub mod tests {
         assert!(!allows("/a") && !allows("/a/c") && !allows("/x.zip"));
         assert_eq!(robots.pause, Duration::from_secs(10));
         assert_eq!(Robots::read("").pause, PAUSE);
+        let page = Url::parse("https://example.org/x").unwrap();
+        assert!(!Robots::read("User-agent: *\nAllow: /\n\nUser-agent: ClaudeBot\nDisallow: /").allows(&page));
+        assert!(Robots::read("User-agent: *\nAllow: /\n\nUser-agent: GPTBot\nDisallow: /").allows(&page));
     }
 
     #[test]
