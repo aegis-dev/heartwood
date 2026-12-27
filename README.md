@@ -66,7 +66,9 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
   others are not recognised. "Include living people" shows them to Claude in that chat.
 - Claude opens only the websites that you list as resources, in the second view: indexes of births and marriages, death
   records, photos of graves. It asks for some if there are none, and can propose more. It keeps to the site's
-  `robots.txt` and waits between pages. Sites that need an account or forbid programs, such as FamilySearch, are for you
+  `robots.txt` and waits between pages. A page that
+  works only with scripts is opened in the Edge or Chrome of the computer, without a window and without your sign-ins.
+  Sites that forbid AI, such as metrikai.lt, stay closed. Sites that need an account or forbid programs, such as FamilySearch, are for you
   to open: download the page and let Claude read it.
 - Claude Code gets no other tools here: no shell, no files.
 - What Claude looked at is kept on the computer, so that nothing is fetched twice. Preferences, "Storage", shows how much

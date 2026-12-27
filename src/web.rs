@@ -1,6 +1,7 @@
 //! Pages for the agent: only from the places that the user listed under Resources, slowly, and each only once.
 //! What was fetched stays in the computer's local data until the user clears it.
 
+use crate::browser;
 use crate::project::Resource;
 use crate::research::hash;
 use crate::settings::local_dir;
@@ -205,6 +206,14 @@ pub fn open(tree: &Path, resources: &[Resource], url: &str, again: bool) -> Resu
         if !(200..=299).contains(&answer.status) {
             return Err(format!("{at} answered with the error {}.", answer.status));
         }
+        let mut answer = answer;
+        if needs_scripts(&answer.kind, &decode(&answer.body, answer.charset.as_deref()))
+            && let Some(browser) = browser::find()
+        {
+            let site = site(&at).unwrap_or_default();
+            answer.body = browser::page(&browser, &at, &site)?.into_bytes();
+            answer.charset = Some("utf-8".into());
+        }
         // kept under the address that was asked for
         let dir = site_dir(tree, &first)?;
         let body = dir.join(format!("{:016x}.bin", hash(first.as_str())));
@@ -302,15 +311,22 @@ impl Robots {
 
 // ---------- what Claude is shown ----------
 
+const HTML: [&str; 2] = ["text/html", "application/xhtml+xml"];
+
+/// Is a page nearly empty until its scripts have run?
+fn needs_scripts(kind: &str, html: &str) -> bool {
+    HTML.contains(&kind) && html.contains("<script") && readable(html, None).chars().count() < 200
+}
+
 /// Texts have parts and PDFs have pages, which count from 1
 pub fn show(page: &Page, part: usize) -> Result<Vec<Shown>, String> {
     let bytes = fs::read(&page.body).map_err(|e| format!("Could not read the page: {e}"))?;
     match page.kind.as_str() {
-        "text/html" | "application/xhtml+xml" => {
+        kind if HTML.contains(&kind) => {
             let html = decode(&bytes, page.charset.as_deref());
             let text = readable(&html, Url::parse(&page.url).ok().as_ref());
-            if text.chars().count() < 200 && html.contains("<script") {
-                let empty = "This page shows its content only with scripts, which Heartwood does not run. Only the user \
+            if needs_scripts(kind, &html) {
+                let empty = "This page shows its content only with scripts, and that did not work here. Only the user \
                              can use it, in a browser: tell them what to look for, and to attach what they find.";
                 return Ok(vec![Shown::Text(format!("{text}\n\n{empty}"))]);
             }

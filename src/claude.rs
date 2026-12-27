@@ -68,8 +68,9 @@ fn with_flags(program: &Path, _flags: u32) -> Command {
     command
 }
 
-fn command(program: &Path) -> Command {
-    with_flags(program, 0x08000000) // none
+/// A program without a window
+pub fn command(program: &Path) -> Command {
+    with_flags(program, 0x08000000)
 }
 
 pub fn status() -> Status {

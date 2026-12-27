@@ -24,6 +24,7 @@ cargo fmt && cargo clippy
   keep them short and true for any region. What is special to one goes into a guide that Claude opens when it needs it.
 - `src/extension.rs` packs this program as an extension for the Claude desktop app, which starts it with `--mcp --guide`.
 - `src/web.rs` fetches pages for Claude and keeps them: only from the sites under resources/, by their robots.txt.
+- `src/browser.rs` runs the computer's own browser without a window for pages that need scripts.
 - `vendor/djvu-jb2` is a published crate with a higher size limit; its README says when it can go.
 - `src/settings.rs` keeps the settings and says where local data goes, `src/preferences.rs` is the popup where all of them are changed, by category.
 - `src/kin.rs` (who is related and who is shown), `src/layout.rs` (where) and `src/dates.rs` know nothing of the screen.

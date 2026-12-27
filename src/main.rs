@@ -2,8 +2,9 @@
 
 mod agent;
 mod app;
-#[cfg(test)]
 mod broken;
+#[cfg(test)]
+mod browser;
 mod claude;
 mod dates;
 mod describe;
