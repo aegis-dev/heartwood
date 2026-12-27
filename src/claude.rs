@@ -239,4 +239,30 @@ mod tests {
         assert!(servers.contains(r#""args":["--mcp","/a tree"]"#), "{servers}");
         assert_eq!(run("echo 'bad option' >&2; exit 1"), [Event::Failed("Claude Code ended early: bad option".into())]);
     }
+
+    /// Lets the real Claude check the invented family: `cargo build && cargo test real -- --ignored --nocapture`
+    #[test]
+    #[ignore = "asks Claude with the account that is signed in"]
+    fn real_claude_checks_a_tree() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = tempfile::tempdir().unwrap();
+        let (tree, work) = (dir.path().join("Oakley family"), dir.path().join("work"));
+        std::fs::create_dir(&tree).unwrap();
+        crate::import::import(&tree, &root.join("tests/data/oakley.ged")).unwrap();
+        assert_eq!(status(), Status::Ready);
+        let this = root.join("target/debug").join(format!("heartwood{}", std::env::consts::EXE_SUFFIX));
+        let text = include_str!("skills/check.md");
+        let question = Question { tree: &tree, dir: &work, text, session: None, living: false };
+        let (events, mut child) = start(&find().unwrap(), &this, &question).unwrap();
+        let events: Vec<Event> = events.iter().collect();
+        child.wait().unwrap();
+        for event in &events {
+            match event {
+                Event::Text(text) => print!("{text}"),
+                other => println!("\n{other:?}"),
+            }
+        }
+        assert!(events.contains(&Event::Tool("check_tree".into())));
+        assert_eq!(events.last(), Some(&Event::Done));
+    }
 }
