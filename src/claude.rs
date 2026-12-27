@@ -132,6 +132,7 @@ fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<E
         "prompt": crate::skills::SEARCHER,
         "tools": SEARCHER_TOOLS.map(|tool| format!("mcp__heartwood__{tool}")),
         "model": SEARCHER,
+        "maxTurns": 60, // some 20 pages
     }});
     let mut command = command(program);
     command
