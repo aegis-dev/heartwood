@@ -2,6 +2,8 @@
 //! What was fetched stays in the computer's local data until the user clears it.
 
 use crate::browser;
+use crate::convert;
+use crate::pdf;
 use crate::project::Resource;
 use crate::research::hash;
 use crate::settings::local_dir;
@@ -9,7 +11,7 @@ use djvu_rs::{DjVuDocument, djvu_render::RenderOptions, djvu_render::render_pixm
 use encoding_rs::Encoding;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader, Limits};
-use regex::{Captures, Regex};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -18,6 +20,7 @@ use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 /// Between two requests to one site, unless its robots.txt asks for more
@@ -25,14 +28,18 @@ const PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_PAUSE: Duration = Duration::from_secs(120);
 /// A scanned church book can have hundreds of megabytes
 const LARGEST_FILE: u64 = if cfg!(test) { 1 << 20 } else { 600 << 20 };
-const LARGEST_SIDE: f32 = 8000.0;
+pub const LARGEST_SIDE: f32 = 8000.0;
 /// How a DjVu file begins
 const DJVU: &[u8] = b"AT&TFORM";
+/// How a TIFF file begins, in each order of bytes. Archives put many pages into one.
+const TIFF: [&[u8]; 2] = [b"II*\0", b"MM\0*"];
 /// Characters of a text and pixels of a picture that Claude gets at once
 const PART: usize = 30_000;
 const VIEW: u32 = 1568;
 /// Handwriting is read at least this much larger than the whole page is shown
 const LEAST_ZOOM: f32 = 3.0;
+/// How many places in a long text are told at once
+const FINDS: usize = 40;
 /// How many slices of a picture are shown at once
 const SLICES: usize = 6;
 
@@ -346,27 +353,27 @@ const HTML: [&str; 2] = ["text/html", "application/xhtml+xml"];
 
 /// Is a page nearly empty until its scripts have run?
 fn needs_scripts(kind: &str, html: &str) -> bool {
-    HTML.contains(&kind) && html.contains("<script") && readable(html, None).chars().count() < 200
+    HTML.contains(&kind) && html.contains("<script") && convert::page(html, None).chars().count() < 200
 }
 
-/// Texts have parts and PDFs have pages, which count from 1
-pub fn show(page: &Page, part: usize) -> Result<Vec<Shown>, String> {
+/// Texts have parts and books have pages, which count from 1. With words to find, only the places that have them.
+pub fn show(page: &Page, part: usize, find: &str) -> Result<Vec<Shown>, String> {
     let bytes = fs::read(&page.body).map_err(|e| format!("Could not read the page: {e}"))?;
     match page.kind.as_str() {
         kind if HTML.contains(&kind) => {
             let html = decode(&bytes, page.charset.as_deref());
-            let text = readable(&html, Url::parse(&page.url).ok().as_ref());
+            let text = convert::page(&html, Url::parse(&page.url).ok().as_ref());
             if needs_scripts(kind, &html) {
                 let empty = "This page shows its content only with scripts, and that did not work here. Only the user \
                              can use it, in a browser: tell them what to look for, and to attach what they find.";
                 return Ok(vec![Shown::Text(format!("{text}\n\n{empty}"))]);
             }
-            Ok(vec![part_of(&text, part)])
+            show_text(&text, part, find)
         }
         kind if kind.starts_with("text/") || kind == "application/json" => {
-            Ok(vec![part_of(&decode(&bytes, page.charset.as_deref()), part)])
+            show_text(&decode(&bytes, page.charset.as_deref()), part, find)
         }
-        _ => show_file(&bytes, part),
+        _ => show_file(&bytes, part, find),
     }
 }
 
@@ -399,25 +406,172 @@ pub fn listed_scan(page: &Page, number: usize) -> Result<Option<(String, usize)>
 /// The endings of files that are read as text. Web pages are here too, as a browser saves them.
 pub const TEXTS: [&str; 8] = ["html", "htm", "txt", "md", "csv", "tsv", "ged", "json"];
 
+/// The endings of the other files that can be shown, besides pictures
+pub const BOOKS: [&str; 9] = ["pdf", "djvu", "djv", "tif", "tiff", "docx", "xlsx", "odt", "ods"];
+
 /// A file that the user attached, or that belongs to a source
-pub fn show_document(path: &Path, part: usize) -> Result<Vec<Shown>, String> {
+pub fn show_document(path: &Path, part: usize, find: &str) -> Result<Vec<Shown>, String> {
     let bytes = fs::read(path).map_err(|e| format!("Could not read the document: {e}"))?;
     let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     match ending.as_str() {
-        "html" | "htm" => Ok(vec![part_of(&readable(&decode(&bytes, None), None), part)]),
-        text if TEXTS.contains(&text) => Ok(vec![part_of(&decode(&bytes, None), part)]),
-        _ => show_file(&bytes, part),
+        "html" | "htm" => show_text(&convert::page(&decode(&bytes, None), None), part, find),
+        text if TEXTS.contains(&text) => show_text(&decode(&bytes, None), part, find),
+        _ => show_file(&bytes, part, find),
     }
 }
 
-/// A picture or a book, whatever its name says
-pub fn show_file(bytes: &[u8], part: usize) -> Result<Vec<Shown>, String> {
+/// A picture, a book or an office file, whatever its name says
+pub fn show_file(bytes: &[u8], part: usize, find: &str) -> Result<Vec<Shown>, String> {
+    if let Some(text) = convert::office(bytes) {
+        return show_text(&text?, part, find);
+    }
+    let part = part.max(1);
+    let mut below = None;
+    if bytes.starts_with(b"%PDF") || bytes.starts_with(DJVU) {
+        // they read what strangers made, and a mistake in them must not end the conversation
+        let read = std::panic::catch_unwind(|| book_text(bytes, part, find));
+        match read.unwrap_or_else(|_| Err("The text in this book can't be read.".into())) {
+            Ok(BookText::Whole(text)) => return Ok(vec![Shown::Text(text)]),
+            Ok(BookText::Recognized(text)) if !text.trim().is_empty() => {
+                below = Some(format!("Text of this page as a program recognized it, often with mistakes:\n\n{text}"));
+            }
+            Err(e) if !find.is_empty() => return Err(e),
+            _ => {}
+        }
+    } else if !find.is_empty() {
+        return Err("This is a picture, and only text can be searched.".into());
+    }
     let (mut about, mut picture) = decoded(bytes, part)?;
     if picture.width().max(picture.height()) > VIEW {
         picture = picture.resize(VIEW, VIEW, FilterType::Triangle);
         about += " It is shown smaller than it is.";
     }
-    Ok(vec![Shown::Text(about + " Use `zoom` to read writing in it."), Shown::Picture(jpeg_of(&picture)?)])
+    let mut shown = vec![Shown::Text(about + " Use `zoom` to read writing in it."), Shown::Picture(jpeg_of(&picture)?)];
+    shown.extend(below.map(Shown::Text));
+    Ok(shown)
+}
+
+enum BookText {
+    /// All there is to show: pages that are only text, or what was searched for
+    Whole(String),
+    /// What belongs to a scan
+    Recognized(String),
+}
+
+fn book_text(bytes: &[u8], part: usize, find: &str) -> Result<BookText, String> {
+    if bytes.starts_with(DJVU) {
+        let book = DjVuDocument::parse(bytes).map_err(|e| format!("This DjVu book can't be read: {e}."))?;
+        let text = |i: usize| book.page(i).ok().and_then(|page| page.text().ok()).flatten().unwrap_or_default();
+        if find.is_empty() {
+            return Ok(BookText::Recognized(if part <= book.page_count() { text(part - 1) } else { String::new() }));
+        }
+        return found((0..book.page_count()).map(|i| (i + 1, text(i))), "page", find).map(BookText::Whole);
+    }
+    let book = pdf::Book::open(bytes)?;
+    if !find.is_empty() {
+        return found(book.contents(1).map(|(number, page)| (number, page.text)), "page", find).map(BookText::Whole);
+    }
+    // short pages of text come together
+    let (mut text, mut last) = (String::new(), part);
+    for (number, page) in book.contents(part) {
+        let written = !page.scan && page.text.chars().filter(|c| c.is_alphanumeric()).count() >= 20;
+        if number == part && !written {
+            return Ok(BookText::Recognized(page.text));
+        }
+        if !written || number > part && text.chars().count() + page.text.chars().count() > PART {
+            break;
+        }
+        text += &format!("\n\n## Page {number}\n\n{}", page.text.trim());
+        last = number;
+    }
+    if text.is_empty() {
+        return Err(format!("This PDF has only {} pages.", book.len()));
+    }
+    let more = if last < book.len() { format!(" Go on with part: {}.", last + 1) } else { String::new() };
+    Ok(BookText::Whole(format!(
+        "Text of pages {part} to {last} of {} in the PDF.{more} `zoom` shows how a page looks.{text}",
+        book.len()
+    )))
+}
+
+fn show_text(text: &str, part: usize, find: &str) -> Result<Vec<Shown>, String> {
+    if find.trim().is_empty() {
+        return Ok(vec![part_of(text, part)]);
+    }
+    let characters: Vec<char> = text.chars().collect();
+    let parts = characters.chunks(PART).map(|part| part.iter().collect());
+    found((1..).zip(parts), "part", find).map(|text| vec![Shown::Text(text)])
+}
+
+/// "Šimkus" -> "simkus", as names are written in many ways
+fn plain(text: &str) -> String {
+    text.nfkd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).collect::<String>().to_lowercase()
+}
+
+/// The lines that have all the words, or have them together with the next line, and one line around them
+fn found(parts: impl Iterator<Item = (usize, String)>, name: &str, find: &str) -> Result<String, String> {
+    let words: Vec<String> = plain(find).split_whitespace().map(String::from).collect();
+    if words.is_empty() {
+        return Err("There are no words to find.".into());
+    }
+    let (mut out, mut count, mut empty, mut all) = (String::new(), 0, 0, 0);
+    for (number, text) in parts {
+        all += 1;
+        empty += usize::from(text.trim().is_empty());
+        let lines = wrapped(&text);
+        let known: Vec<String> = lines.iter().map(|line| plain(line)).collect();
+        let has = |i: usize, word: &String| known.get(i).is_some_and(|line| line.contains(word));
+        let hit = |i: &usize| {
+            words.iter().all(|word| has(*i, word) || has(i + 1, word))
+                && words.iter().any(|word| has(*i, word))
+                && (words.iter().all(|word| has(*i, word)) || !words.iter().all(|word| has(i + 1, word)))
+        };
+        let hits: Vec<usize> = (0..lines.len()).filter(hit).collect();
+        let mut told = 0;
+        for i in &hits {
+            count += 1;
+            if count > FINDS {
+                continue;
+            }
+            let (from, to) = (i.saturating_sub(1).max(told), (i + 2).min(lines.len()));
+            if told == 0 {
+                out += &format!("\n\n## {} {number}\n", if name == "page" { "Page" } else { "Part" });
+            } else if from > told {
+                out += "\n…";
+            }
+            (from..to).for_each(|i| out += &format!("\n{}", lines[i]));
+            told = told.max(to);
+        }
+    }
+    let unread = match empty {
+        0 => String::new(),
+        _ if empty == all => return Err(format!("There is no text in this file, only pictures of {all} {name}s.")),
+        _ => format!(" {empty} of {all} {name}s are only pictures, and were not searched."),
+    };
+    Ok(match count {
+        0 => format!("Nothing has all of these words. Try fewer, or only the beginning of a name.{unread}"),
+        1..=FINDS => format!("{count} places in {all} {name}s.{unread}{out}"),
+        _ => {
+            format!("{count} places in {all} {name}s, the first {FINDS} are below. More words give fewer.{unread}{out}")
+        }
+    })
+}
+
+/// Lines short enough to be told
+fn wrapped(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let mut short = String::new();
+        for word in line.split(' ') {
+            if short.len() + word.len() > 300 && !short.is_empty() {
+                lines.push(std::mem::take(&mut short));
+            }
+            short += if short.is_empty() { "" } else { " " };
+            short += word;
+        }
+        lines.push(short);
+    }
+    lines
 }
 
 /// What to look at closely
@@ -471,26 +625,31 @@ pub fn zoom(bytes: &[u8], zoom: &Zoom) -> Result<Vec<Shown>, String> {
     Ok(shown)
 }
 
-/// A file with many pages: a PDF or a DjVu book
+/// A file that can have many pages: a PDF, a DjVu book or a TIFF
 pub fn is_book(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"%PDF") || bytes.starts_with(DJVU)
+    bytes.starts_with(b"%PDF") || bytes.starts_with(DJVU) || TIFF.iter().any(|start| bytes.starts_with(start))
 }
 
 /// One page of a book as a JPEG, to keep it without the others
 pub fn page_of(bytes: &[u8], part: usize) -> Result<Vec<u8>, String> {
-    if bytes.starts_with(DJVU) { jpeg_of(&decoded(bytes, part)?.1) } else { Ok(scan(bytes, part)?.0.to_vec()) }
+    jpeg_of(&decoded(bytes, part)?.1)
 }
 
 /// The picture in a file, or on a page of a book, and what there is to say about it
 fn decoded(bytes: &[u8], part: usize) -> Result<(String, DynamicImage), String> {
+    let part = part.max(1);
     let (page, picture) = if bytes.starts_with(DJVU) {
         // it reads what strangers made, and a mistake in it must not end the conversation
-        let read = std::panic::catch_unwind(|| djvu(bytes, part.max(1)));
+        let read = std::panic::catch_unwind(|| djvu(bytes, part));
         let (picture, count) = read.unwrap_or_else(|_| Err("This DjVu book is damaged.".into()))?;
-        (format!("Page {} of {count} in the DjVu book. ", part.max(1)), picture)
+        (format!("Page {part} of {count} in the DjVu book. "), picture)
     } else if bytes.starts_with(b"%PDF") {
-        let (scan, count) = scan(bytes, part)?;
-        (format!("Picture {} of {count} in the PDF, usually one a page. ", part.max(1)), picture(scan)?)
+        let read = std::panic::catch_unwind(|| pdf::Book::open(bytes).and_then(|b| Ok((b.picture(part)?, b.len()))));
+        let (picture, count) = read.unwrap_or_else(|_| Err("This page of the PDF is damaged.".into()))?;
+        (format!("Page {part} of {count} in the PDF. "), picture)
+    } else if is_book(bytes) {
+        let (page, count) = tiff_page(bytes, part)?;
+        (format!("Page {part} of {count} in the TIFF. "), self::picture(&page)?)
     } else {
         (String::new(), picture(bytes)?)
     };
@@ -516,31 +675,33 @@ fn djvu(bytes: &[u8], number: usize) -> Result<(DynamicImage, usize), String> {
     Ok((picture.into(), count))
 }
 
-/// A photograph in a PDF, and how many there are
-fn scan(pdf: &[u8], part: usize) -> Result<(&[u8], usize), String> {
-    let scans = scans(pdf);
-    if scans.is_empty() {
-        return Err("This PDF has no photographs in it that can be shown here. Ask the user to save the page that \
-                    matters as a picture and attach that."
-            .into());
+/// A TIFF that begins with another of its pages, and how many there are. Its pages are a chain, in which each says
+/// where the next one is.
+fn tiff_page(bytes: &[u8], number: usize) -> Result<(Vec<u8>, usize), String> {
+    let small = bytes[0] == b'I';
+    let read = |at: usize, size: usize| -> Option<usize> {
+        let number = bytes.get(at..at.checked_add(size)?)?.iter();
+        let add = |all: usize, byte: &u8| all << 8 | usize::from(*byte);
+        Some(if small { number.rev().fold(0, add) } else { number.fold(0, add) })
+    };
+    let mut pages = Vec::new();
+    let mut at = read(4, 4).unwrap_or(0);
+    // a damaged one could lead in a circle
+    while at != 0 && !pages.contains(&at) && pages.len() < 10_000 {
+        let Some(entries) = read(at, 2) else { break };
+        pages.push(at);
+        at = read(at + 2 + entries * 12, 4).unwrap_or(0);
     }
-    let scan = scans.get(part.max(1) - 1).ok_or_else(|| format!("This PDF has only {} pictures.", scans.len()))?;
-    Ok((scan, scans.len()))
-}
-
-/// The photographs in a PDF, in the order of the file: scanned books are one JPEG a page, stored as it is
-fn scans(pdf: &[u8]) -> Vec<&[u8]> {
-    static START: LazyLock<regex::bytes::Regex> =
-        LazyLock::new(|| regex::bytes::Regex::new(r"(?-u)stream\r?\n(\xff\xd8\xff)").unwrap());
-    static END: LazyLock<regex::bytes::Regex> = LazyLock::new(|| regex::bytes::Regex::new("endstream").unwrap());
-    let starts = START.captures_iter(pdf).map(|found| found.get(1).unwrap().start());
-    let scans = starts.filter_map(|start| Some(&pdf[start..END.find_at(pdf, start)?.start()]));
-    scans.filter(|scan| scan.len() > 20_000).collect() // not a logo
+    let start = pages.get(number - 1).ok_or_else(|| format!("This TIFF has only {} pages.", pages.len()))?;
+    let start = *start as u32;
+    let mut page = bytes.to_vec();
+    page[4..8].copy_from_slice(&if small { start.to_le_bytes() } else { start.to_be_bytes() });
+    Ok((page, pages.len()))
 }
 
 fn picture(bytes: &[u8]) -> Result<DynamicImage, String> {
-    let unreadable = "This is neither a page, a picture nor a PDF that can be shown. Ask the user to look at it, or to \
-                      attach it as a picture.";
+    let unreadable = "This is no kind of file that can be shown. Ask the user to look at it, or to attach it as a PDF \
+                      or a picture.";
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(1 << 30);
@@ -569,89 +730,6 @@ fn decode(bytes: &[u8], charset: Option<&str>) -> String {
     let named = charset.map(|name| name.as_bytes().to_vec()).or_else(|| Some(META.captures(start)?[1].to_vec()));
     let encoding = named.and_then(|name| Encoding::for_label(&name)).unwrap_or(encoding_rs::UTF_8);
     encoding.decode(bytes).0.into_owned()
-}
-
-/// The text of a web page, with its links and pictures as in Markdown
-fn readable(html: &str, base: Option<&Url>) -> String {
-    macro_rules! pattern {
-        ($name:ident, $pattern:literal) => {
-            static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pattern).unwrap());
-        };
-    }
-    pattern!(
-        HIDDEN,
-        r"(?is)<!--.*?-->|<script\b.*?</script\s*>|<style\b.*?</style\s*>|<noscript\b.*?</noscript\s*>|<svg\b.*?</svg\s*>"
-    );
-    pattern!(LINK, r#"(?is)<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>(.*?)</a\s*>"#);
-    pattern!(PICTURE, r#"(?is)<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>"#);
-    pattern!(FRAME, r#"(?is)<(?:iframe|embed)\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>"#);
-    pattern!(CELL, r"(?i)</t[dh]\s*>");
-    pattern!(
-        BLOCK,
-        r"(?i)</?(?:p|div|br|li|tr|table|ul|ol|h[1-6]|section|article|header|footer|title|option|dt|dd)\b[^>]*>"
-    );
-    pattern!(TAG, r"(?s)<[^>]*>");
-    pattern!(SPACES, r"[ \t\u{a0}]+");
-    pattern!(LINES, r"\s*\n\s*");
-    let first = |found: &Captures| (1..=3).find_map(|i| found.get(i)).map(|m| entities(m.as_str())).unwrap_or_default();
-    let full = |address: &str| {
-        let url = base.and_then(|base| base.join(address.trim()).ok()).or_else(|| Url::parse(address.trim()).ok());
-        url.filter(|url| matches!(url.scheme(), "http" | "https")).map(|url| url.to_string())
-    };
-    let text = html.replace(['\n', '\r'], " ");
-    let text = HIDDEN.replace_all(&text, " ");
-    let text = PICTURE.replace_all(&text, |found: &Captures| match full(&first(found)) {
-        Some(url) => format!(" ![picture]({url}) "),
-        None => String::new(),
-    });
-    let text = FRAME.replace_all(&text, |found: &Captures| match full(&first(found)) {
-        Some(url) => {
-            // the viewer of an archive is told where the list of its scans is
-            let list = Url::parse(&url).ok().and_then(|viewer| {
-                let list = viewer.query_pairs().find(|(key, _)| key == "manifest")?.1.into_owned();
-                viewer.join(&list).ok()
-            });
-            match list {
-                Some(list) => format!(" [scanned book, open it with `part` for each page]({list}) "),
-                None => format!(" [shown inside the page]({url}) "),
-            }
-        }
-        None => String::new(),
-    });
-    let text = LINK.replace_all(&text, |found: &Captures| {
-        let label = TAG.replace_all(&found[4], " ").split_whitespace().collect::<Vec<_>>().join(" ");
-        match full(&first(found)) {
-            Some(url) if !label.is_empty() => format!("[{label}]({url})"),
-            _ => label,
-        }
-    });
-    let text = CELL.replace_all(&text, " | ");
-    let text = BLOCK.replace_all(&text, "\n");
-    let text = entities(&TAG.replace_all(&text, ""));
-    LINES.replace_all(&SPACES.replace_all(&text, " "), "\n").trim().to_string()
-}
-
-/// "&amp;" -> "&"
-fn entities(text: &str) -> String {
-    static ENTITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&(#x?[0-9a-fA-F]{1,6}|[a-z]{2,6});").unwrap());
-    let decoded = ENTITY.replace_all(text, |found: &Captures| {
-        let code = |text: &str, radix| u32::from_str_radix(text, radix).ok().and_then(char::from_u32).map(String::from);
-        let decoded = match &found[1] {
-            "amp" => Some("&".into()),
-            "lt" => Some("<".into()),
-            "gt" => Some(">".into()),
-            "quot" => Some("\"".into()),
-            "apos" => Some("'".into()),
-            "nbsp" => Some(" ".into()),
-            "ndash" => Some("–".into()),
-            "mdash" => Some("—".into()),
-            number if number.starts_with("#x") => code(&number[2..], 16),
-            number if number.starts_with('#') => code(&number[1..], 10),
-            _ => None,
-        };
-        decoded.unwrap_or_else(|| found[0].to_string())
-    });
-    decoded.into_owned()
 }
 
 // ---------- what is kept ----------
@@ -758,7 +836,7 @@ pub mod tests {
         let open = |path: &str| open(dir.path(), Some(&resources), &format!("{site}{path}"), false);
         for _ in 0..2 {
             let page = open("/").unwrap();
-            let [Shown::Text(text)] = &show(&page, 1).unwrap()[..] else { panic!() };
+            let [Shown::Text(text)] = &show(&page, 1, "").unwrap()[..] else { panic!() };
             assert_eq!(text, "Šilalė");
         }
         assert_eq!(*asked.lock().unwrap(), ["/robots.txt", "/"], "the second time from the cache");
@@ -813,23 +891,10 @@ pub mod tests {
     }
 
     #[test]
-    fn pages_become_text() {
-        let html = "<head><title>Births</title><style>p {}</style></head><script>var a = '<p>';</script>\n<table><tr>\
-                    <td>Jonas&nbsp;P.</td><td><a class=x href='/s?a=1&amp;b=2'><b>Page</b> 3</a></td></tr></table>\
-                    <img alt='' src=\"scan 1.jpg\"><a href='javascript:x()'>no</a> &#352;ilal&#x117; &unknown;";
-        let base = Url::parse("https://example.org/book/").unwrap();
-        assert_eq!(
-            readable(html, Some(&base)),
-            "Births\nJonas P. | [Page 3](https://example.org/s?a=1&b=2) |\n\
-             ![picture](https://example.org/book/scan%201.jpg) no Šilalė &unknown;"
-        );
-    }
-
-    #[test]
     fn lists_of_scans() {
         let html = "<iframe src='/viewer/?manifest=/iiif/5/manifest&amp;lang=lt'></iframe>";
         let base = Url::parse("https://example.org/view/5").unwrap();
-        assert!(readable(html, Some(&base)).contains("(https://example.org/iiif/5/manifest)"));
+        assert!(convert::page(html, Some(&base)).contains("(https://example.org/iiif/5/manifest)"));
 
         let dir = tempfile::tempdir().unwrap();
         let scan = |list: &str, number| {
@@ -861,13 +926,13 @@ pub mod tests {
     #[test]
     fn djvu_books() {
         let book = djvu_book();
-        let [Shown::Text(about), Shown::Picture(page)] = &show_file(&book, 1).unwrap()[..] else { panic!() };
+        let [Shown::Text(about), Shown::Picture(page)] = &show_file(&book, 1, "").unwrap()[..] else { panic!() };
         assert!(about.contains("Page 1 of 1") && about.contains("600 × 900"), "{about}");
         let page = image::load_from_memory(page).unwrap().to_luma8();
         assert!(page.get_pixel(150, 150)[0] < 60 && page.get_pixel(400, 400)[0] > 200);
-        assert!(show_file(&book, 2).unwrap_err().contains("only 1"));
+        assert!(show_file(&book, 2, "").unwrap_err().contains("only 1"));
         for end in (0..book.len()).step_by(book.len() / 20) {
-            show_file(&book[..end], 1).ok(); // whatever is damaged, it answers
+            show_file(&book[..end], 1, "").ok(); // whatever is damaged, it answers
         }
     }
 
@@ -893,21 +958,148 @@ pub mod tests {
         assert!(page.get_pixel(1200, 1200)[0] < 60 && page.get_pixel(4000, 4000)[0] > 200);
     }
 
+    /// Pages with lines of text, or a picture that fills them
+    pub fn pdf_book(pages: &[Result<&str, Vec<u8>>]) -> Vec<u8> {
+        let mut objects: Vec<Vec<u8>> = vec![
+            b"<</Type/Catalog/Pages 2 0 R>>".into(),
+            vec![],
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>".into(),
+        ];
+        let stream = |about: &str, data: &[u8]| {
+            [format!("<<{about}/Length {}>>stream\n", data.len()).as_bytes(), data, b"\nendstream"].concat()
+        };
+        let mut kids = String::new();
+        for page in pages {
+            let at = objects.len() + 1;
+            kids += &format!("{at} 0 R ");
+            let content = match page {
+                Ok(text) => {
+                    let lines = text.lines().map(|line| format!("({line}) Tj 0 -14 Td\n"));
+                    format!("BT /F 12 Tf 50 500 Td\n{}ET", lines.collect::<String>())
+                }
+                Err(_) => "600 0 0 300 0 0 cm /P Do".into(),
+            };
+            let height = if page.is_ok() { 600 } else { 300 };
+            let resources = format!("<</Font<</F 3 0 R>>/XObject<</P {} 0 R>>>>", at + 2);
+            objects.push(
+                format!(
+                    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 {height}]/Contents {} 0 R/Resources{resources}>>",
+                    at + 1
+                )
+                .into(),
+            );
+            objects.push(stream("", content.as_bytes()));
+            let about =
+                "/Subtype/Image/Width 2400/Height 1200/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode";
+            objects.push(page.as_ref().err().map_or(b"null".to_vec(), |jpeg| stream(about, jpeg)));
+        }
+        objects[1] = format!("<</Type/Pages/Kids[{kids}]/Count {}>>", pages.len()).into();
+        let (mut pdf, mut places) = (b"%PDF-1.4\n".to_vec(), String::new());
+        for (number, object) in (1..).zip(&objects) {
+            places += &format!("{:010} 00000 n \n", pdf.len());
+            pdf.extend([format!("{number} 0 obj\n").as_bytes(), object, b"\nendobj\n"].concat());
+        }
+        let (start, count) = (pdf.len(), objects.len() + 1);
+        let end = format!("trailer<</Root 1 0 R/Size {count}>>\nstartxref\n{start}\n%%EOF");
+        pdf.extend(format!("xref\n0 {count}\n0000000000 65535 f \n{places}{end}").bytes());
+        pdf
+    }
+
+    fn told(shown: Result<Vec<Shown>, String>) -> String {
+        match &shown.unwrap()[..] {
+            [Shown::Text(text)] => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn written_books() {
+        let long = "Baptisms in the parish of Hull\n".repeat(700);
+        let first = "Births in Hull, 1926\nEdith M\\344rsh, daughter of\nWilliam Marsh, weaver";
+        let pdf = pdf_book(&[Ok(first), Ok("Burials in Hull, 1927\nWilliam Marsh"), Ok(&long), Err(jpeg(2400, 1200))]);
+        let text = told(show_file(&pdf, 1, ""));
+        assert!(text.contains("pages 1 to 3 of 4") && text.contains("part: 4"), "{}", &text[..200]);
+        assert!(text.contains("## Page 1\n\nBirths in Hull, 1926\nEdith M") && text.contains("## Page 2\n\nBurials"));
+        assert!(told(show_file(&pdf, 2, "")).contains("pages 2 to 3"));
+        assert_eq!(show_file(&pdf, 4, "").unwrap().len(), 2, "a scan");
+        assert!(show_file(&pdf, 5, "").is_err());
+        let found = told(show_file(&pdf, 1, "marsh WILL"));
+        assert!(found.starts_with("2 places in 4 pages. 1 of 4 pages are only pictures"), "{found}");
+        assert!(found.contains("## Page 1") && found.contains("## Page 2\n\nBurials in Hull, 1927\nWilliam Marsh"));
+        assert!(told(show_file(&pdf, 1, "Nobody")).contains("Nothing has"));
+        // how it looks
+        let [_, _, Shown::Picture(line)] =
+            &zoom(&pdf, &Zoom { part: 1, area: [5.0, 15.0, 30.0, 20.0], times: 3.0, from: 1 }).unwrap()[..]
+        else {
+            panic!()
+        };
+        assert!(image::load_from_memory(line).unwrap().to_luma8().pixels().any(|p| p[0] < 60));
+        for end in (0..pdf.len()).step_by(pdf.len() / 20) {
+            show_file(&pdf[..end], 1, "").ok(); // whatever is damaged, it answers
+        }
+    }
+
+    #[test]
+    fn finds_names() {
+        let text = "Šimkus\nJonas Šim-\nkus\nnothing\nx\ny\nPetras\nŠimkus, 1873";
+        let find = |words: &str| told(show_text(text, 1, words));
+        assert_eq!(find("petr simkus"), "1 places in 1 parts.\n\n## Part 1\n\ny\nPetras\nŠimkus, 1873");
+        assert!(find("simkus").starts_with("2 places") && find("simkus").contains("Jonas Šim-\n…\nPetras"));
+        let long = "word ".repeat(20_000) + "Edith Marsh";
+        let found = told(show_text(&long, 1, "edith"));
+        assert!(found.contains("## Part 4") && found.len() < 800, "{found}");
+    }
+
+    /// Two pages in one file, the second in the other half of it
+    #[test]
+    fn tiff_files() {
+        let page = |shade: u8| {
+            let mut tiff = Cursor::new(Vec::new());
+            let picture = DynamicImage::from(image::GrayImage::from_pixel(40, 30, image::Luma([shade])));
+            picture.write_to(&mut tiff, image::ImageFormat::Tiff).unwrap();
+            tiff.into_inner()
+        };
+        let number = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap()) as usize;
+        let (mut both, second) = (page(10), page(200));
+        let shift = both.len() as u32;
+        let first = number(&both[4..8]);
+        let count = usize::from(both[first]);
+        let next = first + 2 + count * 12;
+        // the second page, moved behind the first
+        let mut moved = second.clone();
+        let start = number(&second[4..8]);
+        for entry in (0..usize::from(second[start])).map(|i| start + 2 + i * 12) {
+            let size = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8][usize::from(second[entry + 2])];
+            if size * number(&second[entry + 4..entry + 8]) > 4 || second[entry] == 0x11 && second[entry + 1] == 1 {
+                let to = number(&second[entry + 8..entry + 12]) as u32 + shift;
+                moved[entry + 8..entry + 12].copy_from_slice(&to.to_le_bytes());
+            }
+        }
+        both[next..next + 4].copy_from_slice(&(shift + start as u32).to_le_bytes());
+        both.extend(moved);
+        for (part, shade) in [(1, 10), (2, 200)] {
+            let [Shown::Text(about), Shown::Picture(jpeg)] = &show_file(&both, part, "").unwrap()[..] else { panic!() };
+            assert!(about.contains(&format!("Page {part} of 2 in the TIFF")), "{about}");
+            let seen = image::load_from_memory(jpeg).unwrap().to_luma8().get_pixel(20, 15)[0];
+            assert!(seen.abs_diff(shade) < 4, "{seen}");
+        }
+        assert!(show_file(&both, 3, "").unwrap_err().contains("only 2"));
+        both[next..next + 4].copy_from_slice(&(first as u32).to_le_bytes()); // in a circle
+        assert!(show_file(&both, 2, "").unwrap_err().contains("only 1"));
+        assert!(show_file(b"II*\0", 1, "").is_err());
+    }
+
     #[test]
     fn pictures_and_scanned_books() {
-        let scan = jpeg(2400, 1200);
-        let mut pdf = b"%PDF-1.4\n1 0 obj <</Filter /DCTDecode>> stream\n".to_vec();
-        for _ in 0..2 {
-            pdf.extend(&scan);
-            pdf.extend(b"\nendstream endobj 2 0 obj <<>> stream\r\n");
-        }
-        let [Shown::Text(about), Shown::Picture(whole)] = &show_file(&pdf, 2).unwrap()[..] else { panic!() };
+        let pdf = pdf_book(&[Err(jpeg(2400, 1200)), Err(jpeg(2400, 1200))]);
+        let [Shown::Text(about), Shown::Picture(whole)] = &show_file(&pdf, 2, "").unwrap()[..] else { panic!() };
         assert!(about.contains("2 of 2") && about.contains("2400 × 1200"), "{about}");
         assert_eq!(image::load_from_memory(whole).unwrap().width(), VIEW);
-        assert!(show_file(b"%PDF-1.4 text only", 1).is_err());
-        assert!(show_file(b"AT&TFORM", 1).is_err());
-        assert!(page_of(&pdf, 2).unwrap().starts_with(&scan));
-        assert!(show_file(&pdf, 3).is_err());
+        assert!(show_file(b"%PDF-1.4 damaged", 1, "").is_err());
+        assert!(show_file(b"AT&TFORM", 1, "").is_err());
+        assert_eq!(image::load_from_memory(&page_of(&pdf, 2).unwrap()).unwrap().width(), 2400);
+        assert!(show_file(&pdf, 3, "").unwrap_err().contains("only 2"));
+        assert!(show_file(&pdf, 1, "Marsh").unwrap_err().contains("no text"));
 
         let slices = |area: [f32; 4], times: f32, from: usize| {
             let shown = zoom(&pdf, &Zoom { part: 1, area, times, from })?;

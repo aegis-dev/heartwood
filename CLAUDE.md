@@ -30,7 +30,8 @@ cargo fmt && cargo clippy
   and mascot may not be used as ours.
 - `src/attach.rs` takes in the files and folders that the user gives to Claude.
 - `src/web.rs` fetches pages for Claude and keeps them: only from the sites under resources/, if there is a tree,
-  and by their robots.txt.
+  and by their robots.txt. It also shows documents, with `src/convert.rs`, which turns web pages and office files into
+  Markdown, and `src/pdf.rs`, which reads and draws PDF pages.
 - `src/browser.rs` runs the computer's own browser without a window for pages that need scripts.
 - `vendor/djvu-jb2` is a published crate with a higher size limit; its README says when it can go.
 - `src/usage.rs` works out from Claude Code's output what each tool and page costs, `src/stats.rs` is the view of it.

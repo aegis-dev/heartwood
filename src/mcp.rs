@@ -55,8 +55,8 @@ const READ_TREE: [&str; 6] = ["find_people", "read_person", "check_tree", "next_
 const ELSEWHERE: [(&str, &str); 3] = [
     (
         "open_page",
-        "Open a web page, a picture or a scanned book (PDF, DjVu or an IIIF manifest) on a public site that allows it. \
-         Pages are kept, so opening one again costs nothing.",
+        "Open a web page, a picture, a book (PDF, DjVu, TIFF or an IIIF manifest), a Word file or a spreadsheet on a public \
+         site that allows it. Texts come as Markdown, scans as pictures. Pages are kept, so opening one again costs nothing.",
     ),
     (
         "list_documents",
@@ -65,8 +65,8 @@ const ELSEWHERE: [(&str, &str); 3] = [
     ),
     (
         "open_document",
-        "Open a file from the user's folder of documents: a picture, a scanned PDF or DjVu book, a saved web page or a \
-         text. A tree (.ged, .gdz) is read with the tools that take a `tree`.",
+        "Open a file from the user's folder of documents: a picture, a book (PDF, DjVu, TIFF), a Word file, a \
+         spreadsheet, a saved web page or a text. Texts come as Markdown, scans as pictures. A tree (.ged, .gdz) is read with the tools that take a `tree`.",
     ),
 ];
 /// How many files are looked at in the folder of documents, and how many are listed at once
@@ -137,7 +137,7 @@ fn tools() -> Value {
         "quote": {"type": "string", "description": "The original words"},
         "url": {"type": "string", "description": "The page, picture or PDF where it can be seen"},
         "file": {"type": "string", "description": "The name of the attached document, if it is from one"},
-        "part": {"type": "integer", "minimum": 1, "description": "The page, if the url or file is a PDF or DjVu book"},
+        "part": {"type": "integer", "minimum": 1, "description": "The page, if the url or file is a PDF, DjVu or TIFF"},
         });
         all.as_object_mut().unwrap().extend(properties.as_object().unwrap().clone());
         json!({"type": "array", "items": {"type": "object", "required": required, "properties": all}})
@@ -170,6 +170,8 @@ fn tools() -> Value {
         "Left, top, right and bottom in percent of the whole picture"});
     let guides: Vec<String> = skills::GUIDES.iter().map(|(name, about, _)| format!("{name}: {about}")).collect();
     let part = json!({"type": "integer", "minimum": 1, "description": "Which part of a long text, or page of a book"});
+    let find = json!({"type": "string", "description": "Only show where these words are, with their page. Beginnings of \
+        words fit too, and accents do not matter. Much cheaper than reading a long text or book"});
     json!([
         tool(
             "find_people",
@@ -212,10 +214,11 @@ fn tools() -> Value {
         ),
         tool(
             "open_page",
-            "Open a web page, a picture or a scanned book (PDF, DjVu or an IIIF manifest) on the site of a resource. Pages are kept, so opening one \
-            again costs nothing.",
+            "Open a web page, a picture, a book (PDF, DjVu, TIFF or an IIIF manifest), a Word file or a spreadsheet on the \
+            site of a resource. Texts come as Markdown, scans as pictures. Pages are kept, so opening one again costs \
+            nothing.",
             &["url"],
-            json!({"url": {"type": "string"}, "part": part,
+            json!({"url": {"type": "string"}, "part": part, "find": find,
                 "again": {"type": "boolean", "description": "Fetch it anew instead of taking the kept one"}})
         ),
         tool(
@@ -226,10 +229,10 @@ fn tools() -> Value {
         ),
         tool(
             "open_document",
-            "Open what the user attached, or the file of a source: a picture, a scanned PDF or DjVu book, a saved web \
-            page or a text.",
+            "Open what the user attached, or the file of a source: a picture, a book (PDF, DjVu, TIFF), a Word file, a \
+            spreadsheet, a saved web page or a text. Texts come as Markdown, scans as pictures.",
             &["name"],
-            json!({"name": {"type": "string"}, "part": part})
+            json!({"name": {"type": "string"}, "part": part, "find": find})
         ),
         tool(
             "zoom",
@@ -371,16 +374,19 @@ impl Server {
                 let again = input["again"].as_bool().unwrap_or(false);
                 let page = web::open(&self.tree, resources, text(input, "url"), again)?;
                 let Some((url, scans)) = web::listed_scan(&page, part(input))? else {
-                    return web::show(&page, part(input));
+                    return web::show(&page, part(input), text(input, "find"));
                 };
+                if !text(input, "find").is_empty() {
+                    return Err("This book is only pictures, and only text can be searched.".into());
+                }
                 let scan = web::open(&self.tree, resources, &url, again)?;
                 let about =
                     format!("Page {} of {scans}. Its own address, for `zoom` and as evidence: {url}", part(input));
-                Ok([vec![Shown::Text(about)], web::show(&scan, 1)?].into_iter().flatten().collect())
+                Ok([vec![Shown::Text(about)], web::show(&scan, 1, "")?].into_iter().flatten().collect())
             }
             "open_document" => {
                 let path = self.document(&reader, text(input, "name"))?;
-                web::show_document(&path, part(input))
+                web::show_document(&path, part(input), text(input, "find"))
             }
             "zoom" => {
                 let path = match text(input, "url") {
@@ -1030,6 +1036,8 @@ mod tests {
         assert_eq!(call(&server, "list_documents", json!({})).0, "Book.djvu\nPage.html");
         assert_eq!(call(&server, "list_documents", json!({"words": "book"})).0, "Book.djvu");
         assert!(call(&server, "open_document", json!({"name": "Page.html"})).0.contains("Marsh"));
+        assert!(call(&server, "open_document", json!({"name": "Page.html", "find": "mar"})).0.starts_with("1 places"));
+        assert!(!call(&server, "open_page", json!({"url": url, "find": "mar"})).1, "a picture has no text");
 
         assert!(call(&server, "read_source", json!({"id": "Hull 1926"})).0.contains("file: media/Hull 1926.jpg"));
         assert!(call(&server, "open_document", json!({"name": "media/Hull 1926.jpg"})).1);

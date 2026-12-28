@@ -7,7 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// "2027-01-05"
 pub fn today() -> String {
     let days = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() / 86400);
-    let (year, month, day) = date_of(days as i64);
+    iso(days as i64)
+}
+
+/// A day, counted from 1970
+pub fn iso(days: i64) -> String {
+    let (year, month, day) = date_of(days);
     format!("{year}-{month:02}-{day:02}")
 }
 
