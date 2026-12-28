@@ -93,14 +93,27 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
 - The chat, the proposals and these numbers stay on the computer, in `heartwood/trees` in the local application data
   (`%LOCALAPPDATA%` on Windows). Claude's research notes go to `research/` in the tree.
 
-Heartwood can also work inside the Claude desktop app: Preferences, "Claude", saves an extension to install there. Claude
-then proposes changes from there, and you decide about them in Heartwood.
+### In the Claude desktop app
+
+Claude can also work with your tree from its own app. It then proposes changes from there, and you decide about them in
+Heartwood.
+
+1. In Heartwood, open Preferences, "Integrations", and save the extension beside "My tree is in Heartwood" where you find
+   it again, such as on the desktop.
+2. In the Claude app, open Settings, then Desktop app, and click "Manage" beside Extensions. In older versions: Settings,
+   then Extensions.
+3. Click "Advanced settings", then "Install Extension…", and choose the file that you saved.
+4. It asks for a folder: choose the folder of your tree.
+5. Start a new chat and write: "Check my family tree for mistakes."
+
+If the window closes and nothing was installed, which some versions of the app on Windows do, rename the file so that it
+ends in `.zip`, extract it, and choose the extracted folder with "Install Unpacked Extension" in the same place.
 
 ### For a tree that is not in Heartwood
 
 Your tree can stay where it is, in another program or on a website, and Claude still works with Heartwood's method and
-tools. No project is needed. Preferences, "Claude", saves a second extension for the Claude desktop app, "Heartwood
-research tools", and copies the setup for other programs that run MCP servers on the computer. For Claude Code:
+tools. No project is needed. Follow the steps above, but save the extension beside "My tree is somewhere else" and choose
+a folder for scans and exported trees. "Other apps" in the same place copies the setup for other programs that run MCP servers on the computer. For Claude Code:
 
 ```sh
 claude mcp add heartwood-research -- path/to/heartwood --mcp --documents=path/to/folder

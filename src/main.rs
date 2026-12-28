@@ -40,7 +40,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::{AppContext, AssetSource, Bounds, SharedString, WindowBounds, WindowOptions, px, size};
 use std::borrow::Cow;
 
-icon_assets!(MoreIcons, [BadgeCheck, ChartNoAxesColumn]);
+icon_assets!(MoreIcons, [BadgeCheck, Blocks, ChartNoAxesColumn]);
 
 /// The icons of the controls, and those that they lack
 struct Assets;

@@ -20,23 +20,52 @@ use std::path::PathBuf;
 
 const MODES: [(Mode, &str); 3] = [(Mode::System, "System"), (Mode::Light, "Light"), (Mode::Dark, "Dark")];
 
+/// The programs that can use Heartwood's tools. One more gets a line here, its steps, and an arm in `integrations`.
+#[derive(Clone, Copy, PartialEq)]
+enum Program {
+    Claude,
+    Other,
+}
+
+const PROGRAMS: [(Program, &str); 2] = [(Program::Claude, "Claude"), (Program::Other, "Other apps")];
+
+/// What to do in the Claude app once the extension is saved. Its menus are not ours and change: README.md says the same.
+const CLAUDE_STEPS: [&str; 4] = [
+    "In the Claude desktop app, open Settings, then Desktop app, and click Manage beside Extensions. In older versions: \
+     Settings, then Extensions.",
+    "Click Advanced settings, then Install Extension…, and choose the file that you saved.",
+    "It asks for a folder. Choose the folder of your Heartwood tree, or for a tree elsewhere the folder with your scans \
+     and GEDCOM exports.",
+    "Start a new chat and write: Check my family tree for mistakes.",
+];
+
+const OTHER_STEPS: [&str; 2] = [
+    "Copy the setup. Heartwood first asks for the folder with your scans and GEDCOM exports, the only one that the app \
+     may read.",
+    "Paste it into the app's settings for MCP servers, which is often a file, and start the app again.",
+];
+
 #[derive(Clone, Copy, PartialEq)]
 enum Category {
     Appearance,
     Text,
     Claude,
+    Integrations,
     Storage,
 }
 
-const CATEGORIES: [(Category, assets::IconName, &str); 4] = [
+const CATEGORIES: [(Category, assets::IconName, &str); 5] = [
     (Category::Appearance, assets::IconName::Palette, "Appearance"),
     (Category::Text, assets::IconName::CaseSensitive, "Text"),
     (Category::Claude, assets::IconName::Bot, "Claude"),
+    (Category::Integrations, assets::IconName::Blocks, "Integrations"),
     (Category::Storage, assets::IconName::HardDrive, "Storage"),
 ];
 
 pub struct Preferences {
     category: Category,
+    /// Whose steps are shown under Integrations
+    program: Program,
     font: Entity<SelectState<SearchableVec<SharedString>>>,
     /// What Claude fetched for each tree: its name, folder and size
     stored: Vec<(String, PathBuf, u64)>,
@@ -74,7 +103,13 @@ impl Preferences {
                 change(cx, |settings| settings.font = font.to_string());
             }
         });
-        Preferences { category: Category::Appearance, font, stored: web::storage(), _subscription: subscription }
+        Preferences {
+            category: Category::Appearance,
+            program: Program::Claude,
+            font,
+            stored: web::storage(),
+            _subscription: subscription,
+        }
     }
 
     /// A picture of the theme and its name
@@ -223,9 +258,6 @@ impl Preferences {
         let muted = cx.theme().muted_foreground;
         let first = "Claude in Heartwood, in the view Research, uses Claude Code on this computer with your own \
                      account.";
-        let second = "You can also work with the tree in the Claude desktop app. Save the extension, double-click it, and \
-                      choose the folder of your tree. Then ask Claude there to check the tree or to verify someone. Its \
-                      proposals appear here, in the same view. After an update of Heartwood, save and install it again.";
         let own = "Claude then searches in tabs of its own in Chrome or Edge, where you are signed in, and only reads. This \
                    needs Anthropic's extension Claude in Chrome. Sites that forbid programs or AI stay closed.";
         let browser = Checkbox::new("browser").label("Let Claude use my browser for resources that need my account");
@@ -235,22 +267,6 @@ impl Preferences {
             settings::change(cx, |settings| settings.browser = Some(checked));
             cx.notify();
         }));
-        let save = |name: &'static str, whose: fn(Option<PathBuf>) -> For, cx: &mut Context<Self>| {
-            let save = Button::new(name).label("Save the extension…");
-            save.on_click(cx.listener(move |_, _, window, cx| {
-                save_extension(whose(cx.global::<Settings>().folder.clone()), window, cx);
-            }))
-        };
-        let inside = save("save-extension", For::Heartwood, cx);
-        let elsewhere = save("save-research-tools", |_| For::Elsewhere, cx);
-        let third = "Your tree is in another program or on a website? Claude can still work with Heartwood's method, its \
-                     reader for old handwriting, books and archives, and its check of a tree that you export as GEDCOM. No \
-                     project is needed. Choose a folder for scans and exports when you install it.";
-        let fourth = "Other programs that support MCP servers on this computer can use the same tools. Choose the folder, \
-                      and paste the copied setup into their settings.";
-        let copy = Button::new("copy-setup").label("Copy the setup…");
-        let copy = copy.on_click(cx.listener(|_, _, window, cx| copy_setup(window, cx)));
-        let heading = |text: &'static str| div().pt_2().font_weight(FontWeight::BOLD).child(text);
         div()
             .v_flex()
             .items_start()
@@ -258,14 +274,63 @@ impl Preferences {
             .child(div().text_color(muted).child(first))
             .child(browser)
             .child(div().text_color(muted).child(own))
-            .child(heading("In the Claude desktop app"))
-            .child(div().text_color(muted).child(second))
-            .child(inside)
-            .child(heading("For a tree that is not in Heartwood"))
-            .child(div().text_color(muted).child(third))
-            .child(elsewhere)
-            .child(div().text_color(muted).child(fourth))
-            .child(copy)
+    }
+
+    fn integrations(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let about = "Other apps can work with Heartwood's tools: its way of verifying people, its reader for old handwriting \
+                     and scanned books, and its check for mistakes.";
+        let programs = PROGRAMS.map(|(program, name)| Button::new(name).label(name).selected(self.program == program));
+        let programs = ButtonGroup::new("program").children(programs);
+        let programs = programs.on_click(cx.listener(|view, chosen: &Vec<usize>, _, cx| {
+            if let Some(i) = chosen.first() {
+                view.program = PROGRAMS[*i].0;
+                cx.notify();
+            }
+        }));
+        let steps = match self.program {
+            Program::Claude => self.claude_steps(cx).into_any_element(),
+            Program::Other => {
+                let copy = Button::new("copy-setup").label("Copy the setup…");
+                let copy = copy.on_click(cx.listener(|_, _, window, cx| copy_setup(window, cx)));
+                let first = step(1, OTHER_STEPS[0], cx);
+                let about = "For apps on this computer that can use MCP servers, with a tree that is not in Heartwood.";
+                let about = div().text_color(cx.theme().muted_foreground).child(about);
+                let steps = div().w_full().v_flex().items_start().gap_3().child(about).child(first);
+                steps.child(div().pl(px(24.0)).child(copy)).child(step(2, OTHER_STEPS[1], cx)).into_any_element()
+            }
+        };
+        let about = div().text_color(cx.theme().muted_foreground).child(about);
+        div().v_flex().items_start().gap_4().child(about).child(programs).child(steps)
+    }
+
+    fn claude_steps(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let choice = |title: &'static str, about: &'static str, name, whose: fn(Option<PathBuf>) -> For| {
+            let save: Button = Button::new(name);
+            let save = save.label("Save…").accessibility_label(title).on_click(cx.listener(move |_, _, window, cx| {
+                save_extension(whose(cx.global::<Settings>().folder.clone()), window, cx);
+            }));
+            let about = div().text_size(px(13.5)).text_color(cx.theme().muted_foreground).child(about);
+            let text = div().flex_1().min_w_0().child(title).child(about);
+            let row = div().w_full().h_flex().gap_4().p_3().rounded_md().border_1().border_color(cx.theme().border);
+            row.child(text).child(save)
+        };
+        let inside = "Claude reads it, and its proposals wait for you in the view Research.";
+        let elsewhere = "In another app or on a website. Claude tells you in the chat what to change.";
+        let choices = div()
+            .w_full()
+            .pl(px(24.0))
+            .v_flex()
+            .gap_2()
+            .child(choice("My tree is in Heartwood", inside, "save-extension", For::Heartwood))
+            .child(choice("My tree is somewhere else", elsewhere, "save-research-tools", |_| For::Elsewhere));
+        let first = "Save the extension that fits, where you find it again, such as on the desktop.";
+        let help = "If the window closes and nothing is installed, some versions of the Claude app are at fault. Rename the \
+                    file so that it ends in .zip, extract it, and choose that folder with Install Unpacked Extension. \
+                    After an update of Heartwood, save and install the extension again.";
+        let help = div().pt_1().text_size(px(13.5)).text_color(cx.theme().muted_foreground).child(help);
+        let rest: Vec<_> = (2..).zip(CLAUDE_STEPS).map(|(number, text)| step(number, text, cx)).collect();
+        let steps = div().w_full().v_flex().gap_3().child(step(1, first, cx)).child(choices);
+        steps.children(rest).child(help)
     }
 
     fn storage(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -349,6 +414,12 @@ fn copy_setup(window: &mut Window, cx: &mut Context<Preferences>) {
     .detach();
 }
 
+/// One of several things to do in turn
+fn step(number: usize, text: &'static str, cx: &gpui_kit::App) -> gpui_kit::Div {
+    let number = div().w(px(24.0)).flex_none().text_color(cx.theme().muted_foreground).child(format!("{number}."));
+    div().w_full().flex().child(number).child(div().flex_1().min_w_0().child(text))
+}
+
 /// What can be set on the left, and the control for it on the right
 fn row(label: &'static str, hint: &'static str, control: impl IntoElement, cx: &gpui_kit::App) -> gpui_kit::Div {
     let hint = div().text_size(px(13.5)).text_color(cx.theme().muted_foreground).child(hint);
@@ -360,6 +431,7 @@ impl Render for Preferences {
         let (content, name) = match self.category {
             Category::Appearance => (self.appearance(cx).into_any_element(), "Appearance"),
             Category::Claude => (self.claude(cx).into_any_element(), "Claude"),
+            Category::Integrations => (self.integrations(cx).into_any_element(), "Integrations"),
             Category::Storage => (self.storage(cx).into_any_element(), "Storage"),
             Category::Text => (self.text(cx).into_any_element(), "Text"),
         };
