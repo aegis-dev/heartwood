@@ -1,10 +1,7 @@
 # Tests and builds Heartwood for Windows, macOS and Linux. Started by hand: Actions > Release > Run workflow.
 # From main it also makes a draft release with the version in Cargo.toml. Nobody else sees a draft until it is published.
 name: Release
-on:
-  workflow_dispatch:
-  push:
-    branches: [claude/project-thread-8t94qt] # TRIAL
+on: workflow_dispatch
 permissions:
   contents: read
 defaults:
