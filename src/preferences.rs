@@ -1,7 +1,7 @@
 //! The Preferences popup. Everything that can be set belongs here, and takes effect at once.
 
 use crate::extension::{self, For};
-use crate::parts::{heading, small};
+use crate::parts::{heading, row, small};
 use crate::settings::{self, Mode, Settings};
 use crate::theme::{self, THEMES};
 use crate::web;
@@ -418,11 +418,6 @@ fn copy_setup(window: &mut Window, cx: &mut Context<Preferences>) {
 fn step(number: usize, text: &'static str, cx: &gpui_kit::App) -> gpui_kit::Div {
     let number = div().w(px(24.0)).flex_none().text_color(cx.theme().muted_foreground).child(format!("{number}."));
     div().w_full().flex().child(number).child(div().flex_1().min_w_0().child(text))
-}
-
-/// What can be set on the left, and the control for it on the right
-fn row(label: &'static str, hint: &'static str, control: impl IntoElement, cx: &gpui_kit::App) -> gpui_kit::Div {
-    div().h_flex().justify_between().gap_4().child(div().child(label).child(small(hint, cx))).child(control)
 }
 
 impl Render for Preferences {

@@ -16,6 +16,7 @@ cargo fmt && cargo clippy
 - `src/gedcom.rs` parses and writes GEDCOM, `src/describe.rs` turns its records into Markdown, `src/import.rs` writes a
   project, `src/export.rs` puts what was changed into the records of `Imported.ged`. It tells an added text from an
   imported one by what `describe.rs` writes: if its wording changes, older trees export the old wording as notes.
+  `src/export_window.rs` is where the user chooses what to export.
 - `src/app.rs` is the window: menu, search, the bar that switches views, and what can be done. A new view gets a line in
   `VIEWS` and a file of its own, as `src/tree.rs` (the canvas with its animations) and `src/sources.rs` have.
 - `src/parts.rs` has what the views share: titles, frames, rows. Use these before styling something anew.

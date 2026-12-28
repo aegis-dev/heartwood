@@ -43,7 +43,8 @@ change dates, which stay in `Imported.ged`.
 
 ## Export a tree
 
-"Export GEDCOM" in the menu writes a file that other programs can import. What you did not touch goes out as it came in,
+"Export…" in the menu asks for a format, what to include and a folder, and writes a file there that other programs can
+import. It never replaces a file. What you did not touch goes out as it came in,
 because the import keeps the records of the original file, without email addresses, in `Imported.ged` in the project. Leave
 that file there.
 
@@ -51,8 +52,11 @@ that file there.
   with links to their sources.
 - An imported event whose text you rewrote or deleted, such as an occupation, goes out as it was imported, and your new
   text as a note beside it.
-- Pictures and documents go along if the name you choose ends in `.gdz`. Few programs read that, so the usual `.ged` has
-  only their names.
+- With pictures and documents, a `.ged` file comes in a folder together with them. A `.gdz` file has them inside, but few
+  programs read it.
+- "Hide people who may be alive" is for sharing a tree. Each of them stays in it as "Living", without dates, notes or
+  pictures, and their full names are taken out of the texts about others. A nickname in a text can remain, so read the file
+  before you publish it.
 - `resources/`, `research/` and `.trash/` stay out.
 - For a tree that was imported before Heartwood could export, put the original file into the project as `Imported.ged`.
   This works as long as you have not renamed the files of people and sources.

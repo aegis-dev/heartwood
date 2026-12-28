@@ -12,6 +12,7 @@ mod dates;
 mod decide;
 mod describe;
 mod export;
+mod export_window;
 mod extension;
 mod form;
 mod gedcom;

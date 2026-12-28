@@ -6,50 +6,135 @@ use crate::describe::Describer;
 use crate::gedcom::{self, Gedcom, Node, clean, new_id};
 use crate::import::{self, IMPORTED};
 use crate::project::{self, ABOUT, Document, PEOPLE, PERSON_TEXTS, Project, SOURCE_TEXTS, SOURCES};
-use crate::{dates, note};
+use crate::{dates, note, research};
 use regex::{Captures, Regex};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Cursor, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-/// Returns what to tell the user
-pub fn export(dir: &Path, to: &Path) -> Result<String, String> {
-    let mut to = to.to_path_buf();
-    if !["ged", "gdz"].contains(&&*project::ending(&to)) {
-        to.as_mut_os_string().push(".ged");
-        if to.exists() {
-            return Err(format!("{} exists already.", to.display()));
-        }
-    }
-    if to.file_name().is_some_and(|name| name.eq_ignore_ascii_case(IMPORTED)) {
-        return Err(format!("\"{IMPORTED}\" is where the app keeps what was imported. Choose another name."));
-    }
-    let (records, incomplete) = tree(dir)?;
-    let text = gedcom::write(&records);
+/// What was chosen in the window
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Choices {
+    /// One .gdz file instead of a .ged file
+    pub archive: bool,
+    /// Pictures and documents too
+    pub media: bool,
+    pub hide_living: bool,
+}
+
+#[derive(Debug)]
+pub struct Done {
+    /// The file, or the folder of a .ged file and its media
+    pub path: PathBuf,
+    /// The import is not in the project any more, so its details went out as notes
+    pub incomplete: bool,
+}
+
+/// Writes a new file or folder, named after the tree, into a folder
+pub fn export(dir: &Path, folder: &Path, choices: Choices) -> Result<Done, String> {
+    let (records, incomplete) = tree(dir, choices.hide_living)?;
     let mut media = Vec::new();
-    records.iter().for_each(|r| files(r, &mut media));
-    media.sort();
-    media.dedup();
-    let mut done = format!("The tree is exported to {}.", to.display());
-    if project::ending(&to) == "gdz" {
-        project::write(&to, pack(dir, &text, &media)?)?;
+    if choices.media {
+        records.iter().for_each(|r| files(r, &mut media));
+        media.sort();
+        media.dedup();
+    }
+    let text = gedcom::write(&records);
+    let name = dir.file_name().map(|name| project::file_name(&name.to_string_lossy())).unwrap_or("Tree".into());
+    let ending = match choices {
+        Choices { archive: true, .. } => ".gdz",
+        _ if media.is_empty() => ".ged",
+        _ => "",
+    };
+    // never over something else
+    let path = project::numbered(&name).map(|name| folder.join(name + ending)).find(|path| !path.exists()).unwrap();
+    if choices.archive {
+        project::write(&path, pack(dir, &text, &media)?)?;
+    } else if media.is_empty() {
+        project::write(&path, text)?;
     } else {
-        project::write(&to, text)?;
-        if !media.is_empty() {
-            done += " Pictures and documents are not in a .ged file, only their names. A name that ends in .gdz takes \
-                     them along, but few programs read that.";
+        fs::create_dir(&path).map_err(|e| format!("Could not make {}: {e}", path.display()))?;
+        let copied = copy(dir, &path, &media).and_then(|()| project::write(&path.join(name + ".ged"), text));
+        copied.inspect_err(|_| drop(fs::remove_dir_all(&path)))?;
+    }
+    Ok(Done { path, incomplete })
+}
+
+/// Media keep their places next to the .ged file, as it names them from there
+fn copy(dir: &Path, to: &Path, media: &[&str]) -> Result<(), String> {
+    for name in media {
+        let (from, to) = (project::attachment(dir, name).unwrap(), project::attachment(to, name).unwrap());
+        fs::create_dir_all(to.parent().unwrap())
+            .and_then(|()| fs::copy(&from, &to))
+            .map_err(|e| format!("Could not copy {}: {e}", from.display()))?;
+    }
+    Ok(())
+}
+
+/// Whoever may be alive stays as "Living", so that the others stay connected. Nothing else about them does.
+fn hide_living(records: &mut Vec<Node>, people: &[(String, project::Person)]) {
+    fn pointers(n: &Node, out: &mut HashSet<String>) {
+        out.extend(n.ptr.clone());
+        n.children.iter().for_each(|c| pointers(c, out));
+    }
+    fn clear(n: &mut Node, names: &[String]) {
+        let hide = |text: &str| research::without_names(text, names.iter().map(String::as_str));
+        if n.file.as_ref().is_some_and(|file| hide(file) != *file) {
+            n.file = None;
+        }
+        n.value = n.value.take().map(|value| hide(&value));
+        n.children.iter_mut().for_each(|c| clear(c, names));
+    }
+    let ids: HashSet<&str> = people.iter().map(|(id, _)| id.as_str()).collect();
+    let names: Vec<String> = people
+        .iter()
+        .flat_map(|(_, p)| {
+            let given = p.name.rsplit_once(' ').map_or("", |(given, _)| given);
+            let married = p.married_name.as_ref().map(|married| format!("{given} {married}"));
+            [Some(p.id.clone()), Some(p.name.clone()), married].into_iter().flatten()
+        })
+        .collect();
+    let mut used = HashSet::new();
+    records.iter().for_each(|r| pointers(r, &mut used));
+    for r in records.iter_mut() {
+        let is_hidden = |id: &Option<String>| id.as_deref().is_some_and(|id| ids.contains(id));
+        let bare = |tags: &[&str], r: &mut Node| {
+            r.children.retain(|c| tags.contains(&c.tag.as_str()));
+            r.children.iter_mut().for_each(|c| c.children.clear());
+        };
+        match r.tag.as_str() {
+            "INDI" if is_hidden(&r.xref) => {
+                bare(&["SEX", "FAMS", "FAMC"], r);
+                r.children.insert(0, Node::new("NAME", "Living"));
+            }
+            "FAM" if r.children.iter().any(|c| ["HUSB", "WIFE"].contains(&c.tag.as_str()) && is_hidden(&c.ptr)) => {
+                bare(&MEMBERS, r);
+            }
+            // who made the file, and what it was called
+            "SUBM" => r.children = vec![Node::new("NAME", "Unknown")],
+            "HEAD" => r.children.retain(|c| !(c.tag == "FILE" || c.tag.starts_with('_'))),
+            _ => {}
+        }
+        clear(r, &names);
+    }
+    // pictures, notes and sources that only they had
+    loop {
+        let mut left = HashSet::new();
+        records.iter().for_each(|r| pointers(r, &mut left));
+        let before = records.len();
+        records.retain(|r| {
+            r.xref
+                .as_ref()
+                .is_none_or(|id| ["INDI", "FAM"].contains(&r.tag.as_str()) || left.contains(id) || !used.contains(id))
+        });
+        if records.len() == before {
+            return;
         }
     }
-    if incomplete {
-        done += &format!(
-            " \"{IMPORTED}\" is not in the tree's folder, so events and sources from the import went out as notes."
-        );
-    }
-    Ok(done)
 }
 
 fn files<'a>(n: &'a Node, out: &mut Vec<&'a str>) {
@@ -73,7 +158,7 @@ fn pack(dir: &Path, text: &str, media: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 /// The records of a tree. True if the imported file is missing though there was one.
-fn tree(dir: &Path) -> Result<(Vec<Node>, bool), String> {
+fn tree(dir: &Path, without_living: bool) -> Result<(Vec<Node>, bool), String> {
     let project = project::open(dir)?;
     let (people, sources) = (project::documents(dir, PEOPLE)?, project::documents(dir, SOURCES)?);
     if people.len() != project.people.len() {
@@ -92,6 +177,13 @@ fn tree(dir: &Path) -> Result<(Vec<Node>, bool), String> {
     }
     export.sources(&sources);
     export.texts(&project, &people, &sources);
+    if without_living {
+        let living: HashSet<&str> =
+            research::may_be_alive(&project.people).iter().map(|(p, _)| p.id.as_str()).collect();
+        let people = export.people.iter().cloned().zip(project.people.iter().cloned());
+        let living: Vec<_> = people.filter(|(_, p)| living.contains(p.id.as_str())).collect();
+        hide_living(&mut export.records, &living);
+    }
     Ok((export.records, incomplete))
 }
 
@@ -687,7 +779,8 @@ fn plain(text: &str, names: &HashMap<String, &str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+
+    const PLAIN: Choices = Choices { archive: false, media: false, hide_living: false };
 
     fn data(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
@@ -736,8 +829,7 @@ mod tests {
         }
         fn export(&self) -> Vec<Node> {
             let out = tempfile::tempdir().unwrap();
-            let file = out.path().join("out.ged");
-            export(self.0.path(), &file).unwrap();
+            let file = export(self.0.path(), out.path(), PLAIN).unwrap().path;
             gedcom::parse_tree(&fs::read_to_string(file).unwrap())
         }
         /// What an export has more and less than the imported file
@@ -748,8 +840,7 @@ mod tests {
         /// The tree of an export of this tree is the same
         fn comes_back(&self) -> Tree {
             let out = tempfile::tempdir().unwrap();
-            let file = out.path().join("out.ged");
-            export(self.0.path(), &file).unwrap();
+            let file = export(self.0.path(), out.path(), PLAIN).unwrap().path;
             let again = Tree::new(&file);
             let facts = |tree: &Tree| {
                 let project = project::open(tree.0.path()).unwrap();
@@ -959,8 +1050,8 @@ mod tests {
         assert_eq!(new.iter().filter(|line| line.contains("I6/INDI /OBJE @")).count(), 1, "{text}");
 
         // an archive takes the picture along
-        let archive = dir.join("tree.gdz");
-        assert!(!export(dir, &archive).unwrap().contains("not in a .ged"));
+        let out = tempfile::tempdir().unwrap();
+        let archive = export(dir, out.path(), Choices { archive: true, media: true, ..PLAIN }).unwrap().path;
         let again = Tree::new(&archive);
         assert_eq!(fs::read(again.0.path().join("media/page 1.jpg")).unwrap(), b"picture");
         assert!(
@@ -974,7 +1065,7 @@ mod tests {
         let tree = Tree::new(&data("oakley.ged"));
         fs::remove_file(tree.0.path().join(IMPORTED)).unwrap();
         let out = tempfile::tempdir().unwrap();
-        assert!(export(tree.0.path(), &out.path().join("a.ged")).unwrap().contains("went out as notes"));
+        assert!(export(tree.0.path(), out.path(), PLAIN).unwrap().incomplete);
         let again = tree.comes_back();
         let thomas = fs::read_to_string(again.0.path().join("people/Thomas Oakley (1921).md")).unwrap();
         assert!(thomas.contains("Occupation: Clockmaker, from 1946 to 1980"), "{thomas}");
@@ -995,10 +1086,9 @@ mod tests {
     fn a_file_that_cannot_be_read_stops_it() {
         let tree = Tree::new(&data("oakley.ged"));
         fs::write(tree.0.path().join("people/Vera Holt.md"), "---\nname: [\n---\n").unwrap();
-        let to = tree.0.path().join("out.ged");
-        assert!(export(tree.0.path(), &to).unwrap_err().contains("Vera Holt.md"));
-        assert!(!to.exists());
-        assert!(export(tree.0.path(), &tree.0.path().join(IMPORTED)).is_err());
+        let out = tempfile::tempdir().unwrap();
+        assert!(export(tree.0.path(), out.path(), PLAIN).unwrap_err().contains("Vera Holt.md"));
+        assert_eq!(out.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]
@@ -1012,5 +1102,57 @@ mod tests {
             assert_eq!(lines(&gedcom::parse_tree(&text)), lines(&records));
             assert!(version == "7.0" || text.lines().all(|line| line.chars().count() <= 255 * 2));
         }
+    }
+
+    #[test]
+    fn nothing_is_written_over() {
+        let tree = Tree::new(&data("oakley.ged"));
+        let dir = tree.0.path();
+        fs::create_dir(dir.join("media")).unwrap();
+        fs::write(dir.join("media/a 1.jpg"), "picture").unwrap();
+        let photo = vec![("photo", Some("media/a 1.jpg".to_string()))];
+        project::save(&project::file(dir, PEOPLE, "Vera Holt").unwrap(), &photo, None).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let name = dir.file_name().unwrap().to_string_lossy().trim_matches('.').to_string();
+        let export = |choices| export(dir, out.path(), choices).unwrap().path;
+        assert_eq!(export(PLAIN), out.path().join(format!("{name}.ged")));
+        assert_eq!(export(PLAIN), out.path().join(format!("{name} 2.ged")));
+        // with media it is a folder, which can be imported somewhere else
+        let folder = export(Choices { media: true, ..PLAIN });
+        assert_eq!(folder, out.path().join(&name));
+        assert!(fs::read_to_string(folder.join(format!("{name}.ged"))).unwrap().contains("FILE media/a 1.jpg"));
+        assert_eq!(fs::read(folder.join("media/a 1.jpg")).unwrap(), b"picture");
+        assert_eq!(export(Choices { media: true, ..PLAIN }), out.path().join(format!("{name} 2")));
+    }
+
+    #[test]
+    fn living_people_are_hidden() {
+        let tree = Tree::new(&data("oakley.ged"));
+        let dir = tree.0.path();
+        fs::create_dir(dir.join("media")).unwrap();
+        fs::write(dir.join("media/face.jpg"), "picture").unwrap();
+        let rose = project::file(dir, PEOPLE, "Rose Oakley").unwrap();
+        project::save(&rose, &vec![("photo", Some("media/face.jpg".into()))], Some("Likes tea")).unwrap();
+        tree.edit(
+            "people/Thomas Oakley (1921).md",
+            "Remembered",
+            "His granddaughter [[Rose Oakley]] wrote this.\n\nRemembered",
+        );
+        let out = tempfile::tempdir().unwrap();
+        let all = Choices { media: true, hide_living: true, archive: false };
+        let path = export(dir, out.path(), all).unwrap().path;
+        assert!(path.is_file(), "the only picture shows someone who is hidden");
+        let text = fs::read_to_string(&path).unwrap();
+        for hidden in ["Rose", "Leeds", "1985", "Likes tea", "face.jpg", "Žukas"] {
+            assert!(!text.contains(hidden), "{hidden}\n{text}");
+        }
+        assert!(text.contains("granddaughter (living person) wrote") && text.contains("2 DATE 2 FEB 1921"), "{text}");
+        assert!(text.contains("York parish registers"), "the source of someone who died");
+        // nobody is missing and the families are the same
+        let (gone, new) = compare(&tree.export(), &gedcom::parse_tree(&text));
+        assert!(
+            !gone.iter().chain(&new).any(|line| ["/HUSB @", "/WIFE @", "/CHIL @"].iter().any(|tag| line.contains(tag)))
+        );
+        assert_eq!(gedcom::parse(&text).persons.len(), 17);
     }
 }

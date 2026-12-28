@@ -30,6 +30,16 @@ pub fn card(cx: &Cx) -> Div {
     div().v_flex().gap_2().p_4().rounded_lg().border_1().border_color(cx.theme().border)
 }
 
+/// What can be set on the left, and the control for it on the right
+pub fn row(label: &'static str, hint: &'static str, control: impl IntoElement, cx: &Cx) -> Div {
+    div()
+        .h_flex()
+        .justify_between()
+        .gap_4()
+        .child(div().flex_1().min_w_0().child(label).child(small(hint, cx)))
+        .child(div().flex_none().child(control))
+}
+
 /// "1 person", "2 people"
 pub fn count(number: usize, one: &str, many: &str) -> String {
     format!("{number} {}", if number == 1 { one } else { many })

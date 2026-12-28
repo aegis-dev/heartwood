@@ -120,6 +120,12 @@ pub fn hash(text: impl AsRef<[u8]>) -> u64 {
     text.as_ref().iter().fold(0xcbf29ce484222325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3))
 }
 
+pub fn without_names<'a>(text: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let mut names: Vec<&str> = names.filter(|name| name.chars().count() > 3 && text.contains(name)).collect();
+    names.sort_by_key(|name| std::cmp::Reverse(name.len())); // "Ann Reed 2" before "Ann Reed"
+    names.iter().fold(text.to_string(), |text, name| text.replace(name, "(living person)"))
+}
+
 static LIVING_LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[[^\[\]\n]*\(living person\)[^\[\]\n]*\]\]").unwrap());
 
@@ -177,10 +183,7 @@ impl Reader {
     /// Text without the names of living people
     fn without_living(&self, text: &str) -> String {
         let hidden = self.people().iter().zip(&self.hidden).filter(|(_, hidden)| **hidden);
-        let mut names: Vec<&str> = hidden.flat_map(|(p, _)| [p.id.as_str(), p.name.as_str()]).collect();
-        names.retain(|name| name.chars().count() > 3 && text.contains(name));
-        names.sort_by_key(|name| std::cmp::Reverse(name.len())); // "Ann Reed 2" before "Ann Reed"
-        let text = names.iter().fold(text.to_string(), |text, name| text.replace(name, "(living person)"));
+        let text = without_names(text, hidden.flat_map(|(p, _)| [p.id.as_str(), p.name.as_str()]));
         // [[Ann Reed|our Annie]]
         LIVING_LINK.replace_all(&text, "(living person)").into_owned()
     }
