@@ -2,6 +2,7 @@
 //! says so.
 
 use crate::app::{App, Outcome};
+use crate::parts::{heading, small};
 use crate::project::{self, PEOPLE};
 use crate::research;
 use crate::tree::{display_name, years};
@@ -11,7 +12,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, WindowExt};
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
 
@@ -91,7 +92,7 @@ impl Render for Living {
                     .py_2()
                     .border_b_1()
                     .border_color(border)
-                    .child(div().flex_1().min_w_0().child(name).child(div().text_sm().text_color(muted).child(why)))
+                    .child(div().flex_1().min_w_0().child(name).child(small(why, cx)))
                     .child(died)
                     .when(!marked && !all, |row| row.child(show))
             })
@@ -112,7 +113,7 @@ impl Render for Living {
             .gap_3()
             .px_6()
             .py_5()
-            .child(div().text_size(px(17.0)).font_weight(FontWeight::BOLD).child("Who may be alive"))
+            .child(heading("Who may be alive"))
             .child(div().text_color(muted).child(text))
             .child(everyone)
             .child(div().flex_1().min_h_0().child(

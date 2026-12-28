@@ -3,6 +3,7 @@
 
 use crate::agent::{TASKS, doing};
 use crate::app::{App, Outcome};
+use crate::parts::{card, count, heading, small, title};
 use crate::project::Resource;
 use crate::usage::{self, Cost, Entry, Limit, Part, Question, share_of_plan, sum};
 use crate::web;
@@ -100,10 +101,6 @@ fn time_text(seconds: u64) -> String {
     }
 }
 
-fn count(number: usize, one: &str, many: &str) -> String {
-    format!("{number} {}", if number == 1 { one } else { many })
-}
-
 impl crate::agent::Agent {
     /// How far the question is, for the chat
     pub fn used_text(&self) -> String {
@@ -144,8 +141,7 @@ impl App {
                 cx.notify();
             }
         }));
-        let title = div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("Usage");
-        let head = div().h_flex().justify_between().child(title).child(periods);
+        let head = div().h_flex().justify_between().child(title("Usage")).child(periods);
         let page = div().w_full().max_w(px(860.0)).mx_auto().px_8().py_6().v_flex().gap_6().child(head);
         let page = page.child(self.limits(&questions, total, seconds, cx));
         let page = if questions.is_empty() {
@@ -217,27 +213,21 @@ impl App {
         seconds: u64,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (muted, border, primary) = (theme.muted_foreground, theme.border, theme.primary);
+        let primary = cx.theme().primary;
         let tile = |label: &'static str, value: String, detail: String, percent: Option<f64>| {
             let bar = percent.map(|percent| {
                 let filled =
                     div().h_full().rounded_full().bg(primary).w(relative(percent.clamp(0.0, 100.0) as f32 / 100.0));
                 div().h(px(6.0)).w_full().rounded_full().bg(primary.opacity(0.18)).child(filled)
             });
-            div()
+            card(cx)
                 .flex_1()
                 .min_w(px(180.0))
-                .v_flex()
                 .gap_1()
-                .p_4()
-                .rounded_lg()
-                .border_1()
-                .border_color(border)
-                .child(div().text_size(px(13.5)).text_color(muted).child(label))
+                .child(small(label, cx))
                 .child(div().text_size(px(21.0)).font_weight(FontWeight::BOLD).child(value))
                 .children(bar)
-                .child(div().text_size(px(13.5)).text_color(muted).child(detail))
+                .child(small(detail, cx))
         };
         let now = usage::now();
         let limit = |label: &'static str, limit: Option<Limit>| {
@@ -274,9 +264,10 @@ impl App {
         let unknown = plan.is_none().then(|| {
             let text = "The limits of your plan appear here once Claude Code has told them. An account that pays by use \
                         has none.";
-            div().text_size(px(13.5)).text_color(muted).child(text)
+            small(text, cx)
         });
-        let tiles = div().flex().flex_wrap().gap_3().children(tiles.into_iter().flatten()).children(speed).child(whole);
+        let tiles = div().flex().flex_wrap().gap_3().children(tiles.into_iter().flatten()).children(speed);
+        let tiles = tiles.when(!questions.is_empty(), |tiles| tiles.child(whole));
         div().v_flex().gap_2().child(tiles).children(unknown)
     }
 
@@ -307,10 +298,6 @@ impl App {
         let rows: Vec<_> = rows.collect();
         div().v_flex().gap_2().child(heading("Latest work")).children(rows)
     }
-}
-
-fn heading(title: &'static str) -> gpui_kit::Div {
-    div().text_size(px(17.0)).font_weight(FontWeight::BOLD).child(title)
 }
 
 /// Bars for the shares of the whole cost, and what stands behind each

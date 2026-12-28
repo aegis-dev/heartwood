@@ -1,6 +1,6 @@
 # Heartwood
 
-Desktop family tree viewer in Rust, drawn with GPUI. A tree is a folder of Markdown files, described in README.md.
+Desktop app for family trees in Rust, drawn with GPUI. A tree is a folder of Markdown files, described in README.md.
 
 ## Commands
 
@@ -16,12 +16,14 @@ cargo fmt && cargo clippy
 - `src/gedcom.rs` parses GEDCOM, `src/describe.rs` turns its records into Markdown, `src/import.rs` writes a project.
 - `src/app.rs` is the window: menu, search, the bar that switches views, and what can be done. A new view gets a line in
   `VIEWS` and a file of its own, as `src/tree.rs` (the canvas with its animations) and `src/sources.rs` have.
-- `src/person.rs` is the panel beside the tree, `src/form.rs` edits a person or a source, `src/relatives.rs` adds, links,
-  unlinks and removes people.
-- `src/agent.rs` is the view for Claude. `src/claude.rs` runs the user's own Claude Code, which starts this program again
-  with `--mcp` and gets the tools of `src/mcp.rs`. `src/research.rs` is all that Claude may read of a tree, and
-  `src/proposals.rs` keeps, applies and undoes what it proposes. `src/skills.rs` and the texts in `src/skills/` tell Claude how to work:
-  keep them short and true for any region. What is special to one goes into a guide that Claude opens when it needs it.
+- `src/parts.rs` has what the views share: titles, frames, rows. Use these before styling something anew.
+- `src/person.rs` is the panel beside the tree, `src/form.rs` edits a person or a source, `src/relatives.rs` adds, links and
+  unlinks people, and removes files.
+- `src/agent.rs` is the view for Claude, and `src/decide.rs` the list of proposals in it. `src/claude.rs` runs the
+  user's own Claude Code, which starts this program again with `--mcp` and gets the tools of `src/mcp.rs`.
+  `src/research.rs` is all that Claude may read of a tree, and `src/proposals.rs` keeps, applies and undoes what it
+  proposes. `src/skills.rs` and the texts in `src/skills/` tell Claude how to work: keep them short and true for any
+  region. What is special to one goes into a guide that Claude opens when it needs it.
 - `src/extension.rs` packs this program as an extension for the Claude desktop app, which starts it with `--mcp --guide`.
   A second one is for trees that are not in Heartwood: `--mcp` without a folder. `ONLY_IN_HEARTWOOD` in `src/mcp.rs` lists
   the tools that it lacks, so a new tool is in both unless it is named there. `skills/rules.md` is for both,

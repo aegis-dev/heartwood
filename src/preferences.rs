@@ -1,6 +1,7 @@
 //! The Preferences popup. Everything that can be set belongs here, and takes effect at once.
 
 use crate::extension::{self, For};
+use crate::parts::{heading, small};
 use crate::settings::{self, Mode, Settings};
 use crate::theme::{self, THEMES};
 use crate::web;
@@ -309,7 +310,7 @@ impl Preferences {
             let save = save.label("Save…").accessibility_label(title).on_click(cx.listener(move |_, _, window, cx| {
                 save_extension(whose(cx.global::<Settings>().folder.clone()), window, cx);
             }));
-            let about = div().text_size(px(13.5)).text_color(cx.theme().muted_foreground).child(about);
+            let about = small(about, cx);
             let text = div().flex_1().min_w_0().child(title).child(about);
             let row = div().w_full().h_flex().gap_4().p_3().rounded_md().border_1().border_color(cx.theme().border);
             row.child(text).child(save)
@@ -327,7 +328,7 @@ impl Preferences {
         let help = "If the window closes and nothing is installed, some versions of the Claude app are at fault. Rename the \
                     file so that it ends in .zip, extract it, and choose that folder with Install Unpacked Extension. \
                     After an update of Heartwood, save and install the extension again.";
-        let help = div().pt_1().text_size(px(13.5)).text_color(cx.theme().muted_foreground).child(help);
+        let help = small(help, cx).pt_1();
         let rest: Vec<_> = (2..).zip(CLAUDE_STEPS).map(|(number, text)| step(number, text, cx)).collect();
         let steps = div().w_full().v_flex().gap_3().child(step(1, first, cx)).child(choices);
         steps.children(rest).child(help)
@@ -369,7 +370,7 @@ impl Preferences {
                 .pt_3()
                 .border_t_1()
                 .border_color(cx.theme().border)
-                .child("Together")
+                .child("Total")
                 .child(div().h_flex().gap_3().child(web::size_text(total)).child(button))
         });
         let none = rows.is_empty().then_some("Nothing is stored now.");
@@ -378,7 +379,6 @@ impl Preferences {
 }
 
 fn save_extension(whose: For, window: &mut Window, cx: &mut Context<Preferences>) {
-    #[allow(deprecated)] // it is right again since Rust 1.85
     let home = std::env::home_dir().unwrap_or_default();
     let answer = cx.prompt_for_new_path(&home, Some(whose.file()));
     cx.spawn_in(window, async move |_, cx| {
@@ -422,21 +422,21 @@ fn step(number: usize, text: &'static str, cx: &gpui_kit::App) -> gpui_kit::Div 
 
 /// What can be set on the left, and the control for it on the right
 fn row(label: &'static str, hint: &'static str, control: impl IntoElement, cx: &gpui_kit::App) -> gpui_kit::Div {
-    let hint = div().text_size(px(13.5)).text_color(cx.theme().muted_foreground).child(hint);
-    div().h_flex().justify_between().gap_4().child(div().child(label).child(hint)).child(control)
+    div().h_flex().justify_between().gap_4().child(div().child(label).child(small(hint, cx))).child(control)
 }
 
 impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (content, name) = match self.category {
-            Category::Appearance => (self.appearance(cx).into_any_element(), "Appearance"),
-            Category::Claude => (self.claude(cx).into_any_element(), "Claude"),
-            Category::Integrations => (self.integrations(cx).into_any_element(), "Integrations"),
-            Category::Storage => (self.storage(cx).into_any_element(), "Storage"),
-            Category::Text => (self.text(cx).into_any_element(), "Text"),
+        let content = match self.category {
+            Category::Appearance => self.appearance(cx).into_any_element(),
+            Category::Claude => self.claude(cx).into_any_element(),
+            Category::Integrations => self.integrations(cx).into_any_element(),
+            Category::Storage => self.storage(cx).into_any_element(),
+            Category::Text => self.text(cx).into_any_element(),
         };
-        let heading = div().text_size(px(17.0)).font_weight(FontWeight::BOLD).child(name);
-        let page = div().v_flex().gap_5().px_6().py_5().child(heading).child(content);
+        let name =
+            CATEGORIES.iter().find(|(category, _, _)| *category == self.category).map_or("", |(_, _, name)| name);
+        let page = div().v_flex().gap_5().px_6().py_5().child(heading(name)).child(content);
         // the same size for every category, and never larger than the window
         let height = (window.viewport_size().height - px(130.0)).clamp(px(240.0), px(690.0));
         div()

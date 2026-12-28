@@ -1,7 +1,7 @@
 //! Files and folders that the user gives to Claude to read. They are copied only when the message is sent.
 
 use crate::import;
-use crate::project::{self, IMAGE_TYPES};
+use crate::project::{self, IMAGE_TYPES, ending};
 use crate::web::{self, BOOKS, TEXTS};
 use std::fs::{self, File};
 use std::io::Read;
@@ -144,10 +144,6 @@ fn unpack(folder: &Path, path: &Path, name: &str, names: &mut Vec<String>) -> Re
 
 fn stem(path: &Path) -> String {
     path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
-}
-
-fn ending(path: &Path) -> String {
-    path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
 pub fn readable(path: &Path) -> bool {

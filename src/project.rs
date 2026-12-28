@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use yaml_rust2::parser::{Event, EventReceiver, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -84,6 +84,26 @@ pub struct Resource {
 /// For comparing file names: Windows and macOS ignore case, and macOS may store accents separately
 pub fn key(name: &str) -> String {
     name.nfc().collect::<String>().to_lowercase()
+}
+
+/// For looking up names, which are written in many ways: "zukas" finds "Žukas"
+pub fn fold(text: &str) -> String {
+    text.nfkd().filter(|c| !is_combining_mark(*c)).collect::<String>().to_lowercase()
+}
+
+/// Has a name, or another one, every word that was typed?
+pub fn found(typed: &str, name: &str, other: &Option<String>) -> bool {
+    let text = fold(&format!("{name} {}", other.as_deref().unwrap_or_default()));
+    fold(typed).split_whitespace().all(|word| text.contains(word))
+}
+
+/// "jpg" for "Face.JPG"
+pub fn ending(path: &Path) -> String {
+    path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+pub fn is_picture(path: &Path) -> bool {
+    IMAGE_TYPES.contains(&&*ending(path))
 }
 
 fn markdown_files(dir: &Path) -> Vec<PathBuf> {
@@ -655,10 +675,10 @@ pub fn link(dir: &Path, id: &str, key: &str, other: &str, listed: bool) -> Resul
     text.map_err(|e| format!("{id}.md: {e}"))?.map_or(Ok(()), |text| write(&path, &text))
 }
 
-/// Moves someone's file to .trash/, where Obsidian can put them too, and takes them out of the
-/// properties of their relatives. What texts say about them stays.
-pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
-    let own = file(dir, PEOPLE, id)?;
+/// Moves a file to .trash/, where Obsidian can put them too, and takes a person out of the properties of
+/// their relatives. What texts say about it stays.
+pub fn remove(dir: &Path, folder: &str, id: &str) -> Result<(), String> {
+    let own = file(dir, folder, id)?;
     let without = |front: &str, body: &str| {
         let front = relink(front, "parents", id, false)?;
         Ok((relink(&front, "partners", id, false)?, body.to_string()))
@@ -669,6 +689,9 @@ pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
     fs::create_dir_all(&trash)
         .and_then(|()| fs::rename(&own, free))
         .map_err(|e| format!("Could not move {}: {e}", own.display()))?;
+    if folder != PEOPLE {
+        return Ok(());
+    }
     for path in markdown_files(&dir.join(PEOPLE)) {
         // a file that is not understood is left alone
         if let Ok(Some(text)) = edited(&path, &["parents", "partners", "verified"], without) {
@@ -921,7 +944,7 @@ mod tests {
         let (dir, _) = imported();
         fs::write(path(dir.path(), "Broken"), "---\nparents: [\n---\n[[Edith Marsh]]").unwrap();
         fs::write(path(dir.path(), "Plain"), "Just text").unwrap();
-        remove(dir.path(), "Edith Marsh").unwrap();
+        remove(dir.path(), PEOPLE, "Edith Marsh").unwrap();
         let project = open(dir.path()).unwrap();
         assert_eq!(project.problems.len(), 1, "{:?}", project.problems);
         assert_eq!(ids(&project, &person(&project, "Thomas Oakley (1921)").partners), ["Vera Holt"]);
@@ -930,7 +953,7 @@ mod tests {
         assert!(dir.path().join(".trash/Edith Marsh.md").exists());
 
         fs::write(path(dir.path(), "Edith Marsh"), "again").unwrap();
-        remove(dir.path(), "Edith Marsh").unwrap();
+        remove(dir.path(), PEOPLE, "Edith Marsh").unwrap();
         assert!(dir.path().join(".trash/Edith Marsh 2.md").exists());
     }
 

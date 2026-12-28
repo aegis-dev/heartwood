@@ -4,7 +4,7 @@
 use crate::browser;
 use crate::convert;
 use crate::pdf;
-use crate::project::Resource;
+use crate::project::{Resource, ending, fold};
 use crate::research::hash;
 use crate::settings::local_dir;
 use djvu_rs::{DjVuDocument, djvu_render::RenderOptions, djvu_render::render_pixmap};
@@ -20,7 +20,6 @@ use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
-use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 /// Between two requests to one site, unless its robots.txt asks for more
@@ -412,8 +411,7 @@ pub const BOOKS: [&str; 9] = ["pdf", "djvu", "djv", "tif", "tiff", "docx", "xlsx
 /// A file that the user attached, or that belongs to a source
 pub fn show_document(path: &Path, part: usize, find: &str) -> Result<Vec<Shown>, String> {
     let bytes = fs::read(path).map_err(|e| format!("Could not read the document: {e}"))?;
-    let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    match ending.as_str() {
+    match &*ending(path) {
         "html" | "htm" => show_text(&convert::page(&decode(&bytes, None), None), part, find),
         text if TEXTS.contains(&text) => show_text(&decode(&bytes, None), part, find),
         _ => show_file(&bytes, part, find),
@@ -503,14 +501,9 @@ fn show_text(text: &str, part: usize, find: &str) -> Result<Vec<Shown>, String> 
     found((1..).zip(parts), "part", find).map(|text| vec![Shown::Text(text)])
 }
 
-/// "Šimkus" -> "simkus", as names are written in many ways
-fn plain(text: &str) -> String {
-    text.nfkd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).collect::<String>().to_lowercase()
-}
-
 /// The lines that have all the words, or have them together with the next line, and one line around them
 fn found(parts: impl Iterator<Item = (usize, String)>, name: &str, find: &str) -> Result<String, String> {
-    let words: Vec<String> = plain(find).split_whitespace().map(String::from).collect();
+    let words: Vec<String> = fold(find).split_whitespace().map(String::from).collect();
     if words.is_empty() {
         return Err("There are no words to find.".into());
     }
@@ -519,7 +512,7 @@ fn found(parts: impl Iterator<Item = (usize, String)>, name: &str, find: &str) -
         all += 1;
         empty += usize::from(text.trim().is_empty());
         let lines = wrapped(&text);
-        let known: Vec<String> = lines.iter().map(|line| plain(line)).collect();
+        let known: Vec<String> = lines.iter().map(|line| fold(line)).collect();
         let has = |i: usize, word: &String| known.get(i).is_some_and(|line| line.contains(word));
         let hit = |i: &usize| {
             words.iter().all(|word| has(*i, word) || has(i + 1, word))

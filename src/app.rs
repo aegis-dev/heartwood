@@ -4,8 +4,9 @@
 
 use crate::agent::Agent;
 use crate::form::Form;
-use crate::person::{PANEL_WIDTH, person_row};
-use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project};
+use crate::parts::{count, person_row, title};
+use crate::person::PANEL_WIDTH;
+use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project, found};
 use crate::relatives::Picker;
 use crate::settings::{self, Settings};
 use crate::tree::{Go, Tree, display_name, years};
@@ -27,7 +28,6 @@ use gpui_kit::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const TITLE_HEIGHT: Pixels = px(38.0);
 const ACTIVITY_WIDTH: Pixels = px(46.0);
@@ -78,11 +78,12 @@ pub enum Side {
     Problems,
 }
 
-/// What the search finds: places in `Project::people` and `Project::sources`
+/// What the search finds: places in the lists of `Project`
 #[derive(Clone, Copy)]
 enum Match {
     Person(usize),
     Source(usize),
+    Resource(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +110,7 @@ pub fn install(cx: &mut Cx) {
         KeyBinding::new(key!("shift-n"), NewPerson, None),
         KeyBinding::new(key!(","), OpenPreferences, None),
         KeyBinding::new(key!("f"), Find, None),
+        KeyBinding::new(key!("q"), Exit, None),
     ]);
 }
 
@@ -229,8 +231,7 @@ impl App {
     }
 
     fn count_hidden(&mut self) {
-        let people = self.project.as_ref().map_or(&[][..], |project| &project.people);
-        self.agent.count_hidden(people);
+        self.agent.count_hidden(self.project.as_ref().map_or(&[], |project| &project.people));
     }
 
     /// Reads the folder again. Nothing moves unless a file has changed.
@@ -304,13 +305,13 @@ impl App {
 
     fn click_match(&mut self, found: Match, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_search(window, cx);
-        match found {
-            Match::Person(i) => self.click_person(i, window, cx),
-            Match::Source(i) => {
-                let id = self.project.as_ref().unwrap().sources[i].id.clone();
-                self.click_source(&id, window, cx);
-            }
-        }
+        let project = self.project.as_ref().unwrap();
+        let id = match found {
+            Match::Person(i) => return self.click_person(i, window, cx),
+            Match::Source(i) => project.sources[i].id.clone(),
+            Match::Resource(i) => project.resources[i].id.clone(),
+        };
+        self.click_source(&id, window, cx);
     }
 
     pub fn show(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
@@ -345,8 +346,7 @@ impl App {
     }
 
     pub fn set_photo(&mut self, id: &str, file: &Path) -> Outcome {
-        let ext = file.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if !IMAGE_TYPES.contains(&ext.as_str()) {
+        if !project::is_picture(file) {
             return Err(format!("A photo can be a {} file.", IMAGE_TYPES.join(", ")));
         }
         let photo = import::add_file(&self.dir(), id, file)?;
@@ -399,7 +399,6 @@ impl App {
         type Answer = Pin<Box<dyn Future<Output = Option<Result<PathBuf, String>>>>>;
         let answer: Answer = if let Ask::NewFolder = ask {
             let beside = self.dir().parent().map(Path::to_path_buf);
-            #[allow(deprecated)] // it is right again since Rust 1.85
             let beside = beside.or_else(std::env::home_dir).unwrap_or_default();
             let answer = cx.prompt_for_new_path(&beside, Some("My family"));
             Box::pin(async { answer.await.ok()?.map_err(|e| e.to_string()).transpose() })
@@ -453,13 +452,15 @@ impl App {
         }
     }
 
-    /// People, then sources, that have every word that was typed; None if nothing was
+    /// People, then sources and resources, that have every word that was typed; None if nothing was
     fn matches(&self, cx: &Cx) -> Option<Vec<Match>> {
         let typed = self.search.read(cx).value();
         let project = self.project.as_ref().filter(|_| !typed.trim().is_empty())?;
         let sources = project.sources.iter().enumerate().filter(|(_, s)| found(&typed, &s.title, &s.author));
-        let people = self.people_named(&typed).map(Match::Person).take(8);
-        Some(people.chain(sources.map(|(i, _)| Match::Source(i)).take(4)).collect())
+        let sources = sources.map(|(i, _)| Match::Source(i)).take(4);
+        let resources = project.resources.iter().enumerate().filter(|(_, r)| found(&typed, &r.title, &None));
+        let resources = resources.map(|(i, _)| Match::Resource(i)).take(4);
+        Some(self.people_named(&typed).map(Match::Person).take(8).chain(sources).chain(resources).collect())
     }
 
     pub fn people_named(&self, typed: &str) -> impl Iterator<Item = usize> {
@@ -472,17 +473,6 @@ impl App {
         self.focus.focus(window, cx);
         cx.notify();
     }
-}
-
-/// Has a name, or another one, every word that was typed?
-pub fn found(typed: &str, name: &str, other: &Option<String>) -> bool {
-    let text = fold(&format!("{name} {}", other.as_deref().unwrap_or_default()));
-    fold(typed).split_whitespace().all(|word| text.contains(word))
-}
-
-/// "zurov" finds "Žurov"
-pub fn fold(text: &str) -> String {
-    text.nfd().filter(|c| !is_combining_mark(*c)).collect::<String>().to_lowercase()
 }
 
 // ---------- what is on the screen ----------
@@ -590,11 +580,10 @@ impl App {
         });
         let problems = self.project.as_ref().map_or(0, |project| project.problems.len());
         let problems = (problems > 0).then(|| {
-            let text = format!("{problems} {}", if problems == 1 { "problem" } else { "problems" });
             Button::new("problems")
                 .ghost()
                 .icon(Icon::new(IconName::TriangleAlert).text_color(theme.danger))
-                .tooltip(text)
+                .tooltip(count(problems, "problem", "problems"))
                 .on_click(cx.listener(|app, _, window, cx| app.show_side(Side::Problems, window, cx)))
         });
         let preferences = Button::new("preferences").ghost().icon(IconName::Settings).text_color(muted);
@@ -635,9 +624,8 @@ impl App {
 
     fn start_view(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(form) = &self.form {
-            let title = div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("First person");
             let page = div().v_flex().gap_4().w_full().max_w(px(560.0)).mx_auto().px_8().py_6();
-            let page = page.child(title).child(self.edit_form(form, cx));
+            let page = page.child(title("First person")).child(self.edit_form(form, cx));
             return div().size_full().child(page).overflow_y_scrollbar().into_any_element();
         }
         let (title, text) = match &self.project {
@@ -702,6 +690,9 @@ impl App {
                     }
                     Match::Source(i) => {
                         person_row(("source match", i), project.sources[i].title.clone(), "source".into(), cx)
+                    }
+                    Match::Resource(i) => {
+                        person_row(("resource match", i), project.resources[i].title.clone(), "resource".into(), cx)
                     }
                 };
                 row.when(at == self.active, |row| row.bg(cx.theme().accent))
@@ -828,7 +819,7 @@ pub mod tests {
         }
 
         pub fn card(&mut self, id: &str) -> (&'static str, usize) {
-            let place = |app: &App, _: &Cx| app.people().iter().position(|p| p.id == id).unwrap();
+            let place = |app: &App, _: &Cx| app.place_of(id).unwrap();
             ("card", self.app.read_with(&self.cx, place))
         }
     }
@@ -879,6 +870,15 @@ pub mod tests {
         test.act(|window, cx| window.input("zukas", cx));
         test.act(|window, cx| window.press("enter", cx));
         assert_eq!(test.inspected().unwrap().id, "Peter Žukas");
+
+        fs::create_dir(dir.path().join("resources")).unwrap();
+        fs::write(dir.path().join("resources/Šiauliai.md"), "").unwrap();
+        let app = test.app.clone();
+        test.act(|_, cx| app.update(cx, |app, _| app.reload())).unwrap();
+        test.act(|window, cx| window.click("search", cx));
+        test.act(|window, cx| window.input("siau", cx));
+        test.act(|window, cx| window.press("enter", cx));
+        assert_eq!(test.app.read_with(&test.cx, |app, _| app.source.clone()).unwrap(), "Šiauliai");
     }
 
     #[gpui_kit::test]
@@ -905,6 +905,14 @@ pub mod tests {
         assert_eq!(test.inspected().unwrap().id, "Vera Holt");
         test.act(|window, cx| app.update(cx, |app, cx| app.follow("Letters 1944 45", window, cx)));
         assert_eq!(app.read_with(&test.cx, |app, _| app.source.clone()).unwrap(), "Letters 1944 45");
+
+        test.act(|window, cx| window.click("edit", cx));
+        test.act(|window, cx| window.press("escape", cx));
+        test.act(|window, cx| window.click("edit", cx)); // closed, as nothing was typed
+        test.act(|window, cx| window.click("remove", cx));
+        test.act(|window, cx| window.click("ok", cx));
+        assert!(dir.path().join(".trash/Letters 1944 45.md").exists());
+        assert!(app.read_with(&test.cx, |app, _| app.source.is_none() && app.form.is_none()));
     }
 
     #[gpui_kit::test]
@@ -974,7 +982,7 @@ pub mod tests {
 
         // whoever is on the screen, down to the last one
         while let Some(id) = app.read_with(&test.cx, |app, _| app.people().first().map(|p| p.id.clone())) {
-            test.act(|window, cx| app.update(cx, |app, cx| app.remove(&id, window, cx))).unwrap();
+            test.act(|window, cx| app.update(cx, |app, cx| app.remove(PEOPLE, &id, window, cx))).unwrap();
         }
         test.act(|window, _| window.find("first-person"));
     }

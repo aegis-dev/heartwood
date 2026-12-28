@@ -1,8 +1,11 @@
 # Heartwood
 
-A desktop viewer for family trees kept as Markdown files. Open a folder and see the tree, much as
+A desktop app for family trees kept as Markdown files. Open a folder and see the tree, much as
 Obsidian opens a folder of notes. There is no database: a tree is plain text that you can put in git,
-Google Drive or any other storage, and edit with any editor.
+Google Drive or any other storage, and edit with any editor. If you like, Claude searches archives for
+records and proposes what to add, and you decide.
+
+![The tree with one person open beside it](docs/window.png)
 
 ## Install
 
@@ -48,63 +51,71 @@ Click someone to open them in the panel on the right.
   tree already or make a new person.
 - The "×" that appears beside a relative ends that relation. Both people stay in the tree. Partners who have a child
   together stay partners, and siblings follow from their parents.
-- "Edit" changes names, dates and notes. "Remove person", at its bottom, moves the file to `.trash/` in the project and
+- "Edit" changes names, dates and notes. "Remove", at its bottom, moves the file to `.trash/` in the project and
   takes the person out of the properties of their relatives. To undo it, move the file back to `people/` and link the
   relatives again.
 - "New person" in the menu adds someone who is not related to anyone yet.
+- Sources, and resources where records can be searched, are in the second view on the left.
+
+Someone whose facts were checked can be marked as verified and gets a badge in the tree. That needs evidence in the
+file: a heading `## Evidence` and below it at least one link to a source. When a name, a birth or death date or a parent
+changes, the badge goes away.
 
 ## Work with Claude
 
-The view "Research", the third on the left, lets Claude check the tree and search for records. You need [Claude Code](https://code.claude.com/docs/en/setup)
-on the computer, signed in with your own Claude account. Heartwood starts it and never sees the account.
+The third view, "Research", lets Claude check the tree and search for records. You need
+[Claude Code](https://code.claude.com/docs/en/setup) on the computer, signed in with your own Claude account. Heartwood
+starts it and never sees the account. Claude gets no shell and no files there, only Heartwood's tools.
+
+**Claude changes nothing.** It proposes changes, each with its reason and its evidence, and you accept or reject them one
+by one. An accepted one can be undone as long as nobody has edited the files since.
+
+What it can do:
 
 - "Verify and grow the tree" is the first thing to do after an import. Claude goes from person to person on its own, from
-  the first ancestors who have died, and proposes evidence and missing parents. It stops after ten people or when your Claude plan runs low, lists what only you can answer or
-  open, and goes on from there the next time.
+  the first ancestors who have died, and proposes evidence and missing parents. You choose if it stops after ten people
+  or when your Claude plan runs low. It lists what only you can answer or open, and goes on from there the next time.
 - "Check the tree" looks for impossible dates, people who are in the tree twice and facts without a source.
-- "Verify" and "Find relatives" search for the records of one person. Click the person in the tree, then the robot above
-  the name.
-- Claude reads handwriting from enlarged slices of the picture, at least three times as large as the page is shown, and
-  names letter by letter. For records of Lithuania and its neighbours it has a guide to the languages, names and archives.
-- Claude Opus does the work, because it reads old handwriting best. Long searches it gives to Claude Sonnet, which costs
-  less, and then reads each entry that was found itself.
-- What it finds about a life, such as work, homes, estate, property and photos, goes under `## Life events` in the
-  person's file, each with its source.
-- "Read a document" reads a photo, a scan, a page of a PDF or DjVu book, a Word file or a spreadsheet. You can also just ask something.
-- When Claude asks for something that only you can download, attach it below the chat: files, a whole folder with its
-  subfolders, or drop them on the chat. It reads PDF, DjVu and TIFF, pictures, Word, Excel and OpenDocument files,
-  saved web pages and texts, and unpacks zip files. They are copied when you send the message, and stay at hand for later
-  questions.
-- Web pages, office files and PDFs with text reach Claude as Markdown, which takes far fewer tokens than their code or
-  pictures. In a long text or book it can look for a name and read only the places where it is.
-- Claude changes nothing. It proposes changes, each with its reason and its evidence, and you accept or reject them
-  one by one. An accepted one can be undone as long as nobody has edited the files since.
-- What Claude reads is sent to Anthropic. People who may be alive (no death, and born less than 110 years ago or at an
-  unknown time) are hidden: Claude sees neither their names nor their files. Nicknames of theirs in the notes of
-  others are not recognised. The dates of relatives count too: the husband of someone who died in 1910 is not alive.
-  Below the chat you see how many are hidden. Click there to see who and why, to say that someone has died, or to show
+- "Verify a person" and "Find relatives" search for the records of one person. Click the person in the tree, then the
+  robot above the name.
+- "Read a document" reads what you attach below the chat or drop on it, files or whole folders: photos and scans, PDF,
+  DjVu and TIFF, Word, Excel and OpenDocument files, saved web pages, texts, and zip files with any of these. Claude reads
+  old handwriting letter by letter from enlarged slices of the picture.
+- You can also just ask something.
+
+Claude Opus does the work, because it reads old handwriting best. Long searches go to Claude Sonnet, which costs less, and
+Opus reads again each entry that was found.
+
+Living people:
+
+- What Claude reads is sent to Anthropic. People who may be alive are hidden: no death, and born less than 110 years ago
+  or at an unknown time. Claude sees neither their names nor their files. The dates of relatives count too: the husband
+  of someone who died in 1910 is not alive. Nicknames in the notes of others are not recognised.
+- Below the chat you see how many are hidden. Click there to see who and why, to say that someone has died, or to show
   them to Claude.
-- Claude opens only the websites that you list as resources, in the second view: indexes of births and marriages, death
-  records, photos of graves. It asks for some if there are none, and can propose more. It keeps to the site's
-  `robots.txt` and waits between pages. A page that
-  works only with scripts is opened in the Edge or Chrome of the computer, without a window and without your sign-ins.
-  Sites that forbid AI, such as metrikai.lt, stay closed. Sites whose terms forbid programs, such as FamilySearch, are for you
-  to open: download the page and attach it.
-- For a resource that needs your account, Heartwood offers to let Claude use your own browser, where you are signed in,
-  through Anthropic's extension [Claude in Chrome](https://claude.ai/chrome). Claude works in tabs that you can watch, and
-  is told to stay on that site and only read. Without it, such a site is for you to open. Preferences, "Claude",
-  switches it on and off.
-- Claude Code gets no other tools here: no shell, no files.
-- What Claude looked at is kept on the computer, so that nothing is fetched twice. Preferences, "Storage", shows how much
-  it is and clears it. A scan that proves an accepted fact is copied into the tree, and of a
-  book only the page.
-- The fourth view, "Usage", shows how much of your plan's five-hour and weekly limits is used and how fast it goes, and
-  which tasks, tools, websites and pages cost the most. Tokens and costs of a whole answer come from Claude Code. How
-  they are divided among tools and pages is an estimate: what a page brings is read again in every later step, so an
-  early page costs more than a late one. Dollars are API prices, which a plan does not bill. Work in the Claude desktop
-  app is not counted.
-- The chat, the proposals and these numbers stay on the computer, in `heartwood/trees` in the local application data
-  (`%LOCALAPPDATA%` on Windows). Claude's research notes go to `research/` in the tree.
+
+Websites:
+
+- Claude opens only the websites that you list as resources: indexes of births and marriages, death records, photos of
+  graves. It asks for some if there are none, and can propose more.
+- It keeps to a site's `robots.txt` and waits between pages. A page that works only with scripts is opened in the Edge or
+  Chrome of the computer, without a window and without your sign-ins.
+- Sites that forbid AI, such as metrikai.lt, stay closed. Sites whose terms forbid programs, such as FamilySearch, are for
+  you to open: download the page and attach it.
+- For a resource that needs your account, Claude can use your own browser, where you are signed in, through Anthropic's
+  extension [Claude in Chrome](https://claude.ai/chrome). It works in tabs that you can watch, and is told to stay on that
+  site and only read. Preferences, "Claude", switches this on and off.
+
+What is kept:
+
+- The chat, the proposals and what Claude looked at stay on the computer, in `heartwood/trees` in the local application
+  data (`%LOCALAPPDATA%` on Windows). Preferences, "Storage", shows how much was fetched and clears it.
+- A scan that proves an accepted fact is copied into the tree, and of a book only the page. Claude's research notes go to
+  `research/` in the tree.
+
+The fourth view, "Usage", shows how much of your plan's limits is used and which tasks, tools, websites and pages cost the
+most. The totals come from Claude Code, and how they are divided is an estimate. Dollars are API prices, which a plan does
+not bill. Work in the Claude desktop app is not counted.
 
 ### In the Claude desktop app
 
@@ -145,10 +156,6 @@ claude mcp add heartwood-research -- path/to/heartwood --mcp --documents=path/to
   have set it there.
 - What was fetched, and a converted copy of an exported tree, stay on the computer. Preferences, "Storage", clears them
   under "Without a project".
-
-Someone whose facts were checked can be marked as verified and gets a badge in the tree. That needs evidence in the
-file: a heading `## Evidence` and below it at least one link to a source. When a name, a birth or death date or a parent
-changes, the badge goes away.
 
 ## Files
 

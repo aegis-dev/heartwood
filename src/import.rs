@@ -113,11 +113,8 @@ fn unpack_pictures(
             let plain = percent_decode(value.trim_start_matches("file:").trim_start_matches('/'));
             let Some(entry) = [value, &plain].into_iter().find(|e| entries.contains(*e)) else { return };
             let path = Path::new(entry);
-            let Some((stem, ext)) = path.file_stem().zip(path.extension()) else { return };
-            let ext = ext.to_string_lossy().to_lowercase();
-            if !project::IMAGE_TYPES.contains(&ext.as_str()) {
-                return;
-            }
+            let Some(stem) = path.file_stem().filter(|_| project::is_picture(path)) else { return };
+            let ext = project::ending(path);
             let path = found
                 .entry(entry.clone())
                 .or_insert_with(|| format!("media/{}.{ext}", unique(&file_name(&stem.to_string_lossy()), &mut taken)));

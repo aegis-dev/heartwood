@@ -70,7 +70,6 @@ pub enum Event {
 fn find() -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
     let path = std::env::var_os("PATH").unwrap_or_default();
-    #[allow(deprecated)] // it is right again since Rust 1.85
     let home = std::env::home_dir().unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).filter(|dir| dir.is_absolute()).collect();
     dirs.extend([home.join(".local/bin"), home.join("AppData/Roaming/npm"), "/opt/homebrew/bin".into()]);
