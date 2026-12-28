@@ -82,7 +82,12 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
 - What Claude looked at is kept on the computer, so that nothing is fetched twice. Preferences, "Storage", shows how much
   it is and clears it. A scan that proves an accepted fact is copied into the tree, and of a
   book only the page.
-- The chat and the proposals stay on the computer, in `heartwood/trees` in the local application data
+- The fourth view, "Usage", shows how much of your plan's five-hour and weekly limits is used and how fast it goes, and
+  which tasks, tools, websites and pages cost the most. Tokens and costs of a whole answer come from Claude Code. How
+  they are divided among tools and pages is an estimate: what a page brings is read again in every later step, so an
+  early page costs more than a late one. Dollars are API prices, which a plan does not bill. Work in the Claude desktop
+  app is not counted.
+- The chat, the proposals and these numbers stay on the computer, in `heartwood/trees` in the local application data
   (`%LOCALAPPDATA%` on Windows). Claude's research notes go to `research/` in the tree.
 
 Heartwood can also work inside the Claude desktop app: Preferences, "Claude", saves an extension to install there. Claude

@@ -59,12 +59,14 @@ pub enum View {
     Tree,
     Sources,
     Agent,
+    Usage,
 }
 
-const VIEWS: [(View, assets::IconName, &str); 3] = [
+const VIEWS: [(View, assets::IconName, &str); 4] = [
     (View::Tree, assets::IconName::Network, "Tree"),
     (View::Sources, assets::IconName::BookOpen, "Sources"),
     (View::Agent, assets::IconName::Bot, "Research"),
+    (View::Usage, assets::IconName::ChartNoAxesColumn, "Usage"),
 ];
 
 /// What the panel beside the tree shows besides the person being inspected
@@ -318,6 +320,9 @@ impl App {
             if view == View::Agent && !self.agent.is_ready() {
                 self.look_for_claude(cx);
             }
+            if view == View::Usage {
+                self.read_plan(60, cx);
+            }
             cx.notify();
         }
     }
@@ -487,6 +492,7 @@ impl Render for App {
         let view = match self.view {
             View::Sources if self.project.is_some() => self.sources_view(cx).into_any_element(),
             View::Agent if !self.people().is_empty() => self.agent_view(cx).into_any_element(),
+            View::Usage if self.project.is_some() => self.usage_view(cx).into_any_element(),
             _ if self.people().is_empty() => self.start_view(cx),
             _ => self.tree_view(window, cx).into_any_element(),
         };
