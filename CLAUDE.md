@@ -60,6 +60,7 @@ between versions: read their source in `~/.cargo/registry/src` rather than guess
 - Run Claude Code as it is published, with every way to sign in left to it. Never read, keep or pass on its sign-in, and
   never call Heartwood "Claude Code".
 - Windows is the main platform. Its release build needs Windows (`fxc.exe` compiles GPUI's shaders); elsewhere only
-  `cargo check --target x86_64-pc-windows-gnu` works. `.github/workflows/windows.yml`, started by hand, builds the .exe.
+  `cargo check --target x86_64-pc-windows-gnu` works. `.github/workflows/release.yml`, started by hand, tests and
+  builds for Windows, macOS and Linux. From main it also makes a draft release with the version in `Cargo.toml`.
 - Never commit real family data. `tests/data/oakley.ged` is an invented family; the `maximal*.ged` files are the
   public samples from gedcom.io.

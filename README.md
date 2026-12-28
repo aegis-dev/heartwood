@@ -4,20 +4,33 @@ A desktop viewer for family trees kept as Markdown files. Open a folder and see 
 Obsidian opens a folder of notes. There is no database: a tree is plain text that you can put in git,
 Google Drive or any other storage, and edit with any editor.
 
-## Run
+## Install
+
+Download the file for your computer from [Releases](https://github.com/aegis-dev/heartwood/releases) and unpack it. There is no
+installer. The programs are not signed yet, so Windows and macOS warn the first time.
+
+- **Windows** (`windows-x64.zip`): put `Heartwood.exe` in any folder and start it. If Windows says that it protected
+  your PC, click "More info", then "Run anyway".
+- **macOS 12 or later** (`macos.zip`): move Heartwood to Applications and open it. macOS refuses. Then open System
+  Settings, "Privacy & Security", and click "Open Anyway" near the bottom.
+- **Linux** (`linux-x64.tar.gz`): run `heartwood`. It needs glibc 2.35, as in Ubuntu 22.04 or Debian 12, and a Vulkan
+  driver.
+
+The last folder and what you choose in Preferences are kept in `heartwood/settings.json` in the user's configuration
+folder (`%APPDATA%` on Windows, `~/.config` elsewhere).
+
+## Build it yourself
 
 You need [Rust](https://rustup.rs). On Windows, its installer also offers the Visual Studio build tools with
-the Windows SDK, which are needed too. On Debian or Ubuntu, first install `libxkbcommon-x11-dev`,
-`libwayland-dev`, `libfontconfig-dev` and a Vulkan driver.
+the Windows SDK, which are needed too. On a Mac, install Xcode's command line tools. On Debian or Ubuntu, first install
+`libxkbcommon-x11-dev`, `libwayland-dev`, `libfontconfig-dev` and a Vulkan driver.
 
 ```sh
 cargo run --release                  # reopens the last folder
 cargo run --release -- path/to/tree  # opens this one
 ```
 
-The first build takes some minutes. The program is the single file `target/release/heartwood`, which can be
-copied anywhere: there is nothing to install. The last folder and what you choose in Preferences are kept in
-`heartwood/settings.json` in the user's configuration folder (`%APPDATA%` on Windows).
+The first build takes some minutes. The program is the single file `target/release/heartwood`.
 
 ## Start a tree
 
