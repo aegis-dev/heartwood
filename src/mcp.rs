@@ -859,6 +859,7 @@ mod tests {
         assert!(!call(&server, "propose", json!({})).1);
         let task = call(&server, "start_task", json!({"task": "verify", "person": "Edith Marsh"}));
         assert!(task.1 && task.0.contains("The person: Edith Marsh") && !task.0.contains("The tree:"));
+        assert!(task.0.contains("Never open them"), "sites that forbid AI");
 
         // the user's folder, and nothing beside it
         assert_eq!(call(&server, "list_documents", json!({})).0, "Our tree.GED\nscans/34.jpg");

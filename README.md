@@ -124,7 +124,9 @@ claude mcp add heartwood-research -- path/to/heartwood --mcp --documents=path/to
 - Export the tree as GEDCOM (`.ged` or `.gdz`) into that folder, and Claude can search it, check it for mistakes and see
   whom to verify next. People who may be alive are hidden in it, unless you switch that off in the extension or add
   `--living`. In other files of the folder nothing is hidden.
-- Claude tells you what to change, with the evidence, and you enter it into your tree.
+- Claude tells you what to change, with the evidence, and you enter it into your tree. MyHeritage and Geni forbid AI in
+  an account, your own included, so Claude does not open them. On MyHeritage the export is under "Family tree", "Manage
+  Trees".
 - There is no list of resources, so Claude can open any public website that its `robots.txt` leaves open to programs and
   AI. Sites whose terms forbid programs stay for you to open. Your Claude program asks you before it uses a tool, as you
   have set it there.
