@@ -26,8 +26,8 @@ cargo fmt && cargo clippy
   A second one is for trees that are not in Heartwood: `--mcp` without a folder. `ONLY_IN_HEARTWOOD` in `src/mcp.rs` lists
   the tools that it lacks, so a new tool is in both unless it is named there. `skills/rules.md` is for both,
   `skills/project.md` and `skills/elsewhere.md` for one each.
-- `src/living.rs` lists who is hidden from Claude and why. `icons/mascot.svg` is Heartwood's own: Claude Code's name, logo
-  and mascot may not be used as ours.
+- `src/living.rs` lists who is hidden from Claude and why. Claude Code's name, logo and mascot may
+  not be used as ours.
 - `src/attach.rs` takes in the files and folders that the user gives to Claude.
 - `src/web.rs` fetches pages for Claude and keeps them: only from the sites under resources/, if there is a tree,
   and by their robots.txt. It also shows documents, with `src/convert.rs`, which turns web pages and office files into

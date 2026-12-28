@@ -1,6 +1,5 @@
 //! The panel beside the tree: one person's file, or a text about the whole tree.
 
-use crate::agent::mascot;
 use crate::app::{App, Ask, Side, View};
 use crate::form::Form;
 use crate::project::{self, PEOPLE};
@@ -31,7 +30,7 @@ impl App {
             .pt_3()
             .when_some(person, |bar, p| {
                 let file = format!("{}.md", p.id);
-                let ask = Button::new("ask-claude").ghost().size(px(30.0)).child(mascot(px(18.0)));
+                let ask = Button::new("ask-claude").ghost().icon(Icon::new(assets::IconName::Bot));
                 let ask = ask.tooltip("Verify or find relatives with Claude");
                 let ask = ask.on_click(cx.listener(|app, _, window, cx| app.show(View::Agent, window, cx)));
                 bar.child(ask)

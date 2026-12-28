@@ -19,15 +19,14 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, ExternalPaths, FontWeight, Image, ImageFormat, Img, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Pixels, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, img, prelude::FluentBuilder, px,
+    AnyElement, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    PathPromptOptions, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, prelude::FluentBuilder, px,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{Arc, LazyLock};
 
 /// What Claude can be asked with one click
 #[derive(Clone, Copy, PartialEq)]
@@ -590,7 +589,7 @@ impl App {
     fn start_search(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(person) = self.inspected().cloned() else {
             self.show(View::Tree, window, cx);
-            window.push_notification("Click someone, then the acorn above their name.", cx);
+            window.push_notification("Click someone, then the robot above their name.", cx);
             return Ok(());
         };
         if self.project.as_ref().is_some_and(|p| p.resources.is_empty()) {
@@ -858,11 +857,9 @@ impl App {
             .v_flex()
             .gap_4()
             .child(
-                div().h_flex().gap_3().child(mascot(px(44.0))).child(
-                    div()
-                        .child(div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("Research"))
-                        .child(div().text_sm().text_color(muted).child("Runs Claude Code")),
-                ),
+                div()
+                    .child(div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("Research"))
+                    .child(div().text_sm().text_color(muted).child("Runs Claude Code")),
             )
             .child(div().text_color(muted).child(about))
             .children(self.setup(cx))
@@ -1287,13 +1284,6 @@ impl App {
 }
 
 /// Something that Claude needs to know first, with two answers
-/// Heartwood's own: an acorn, from which a tree grows
-pub fn mascot(size: Pixels) -> Img {
-    static MASCOT: LazyLock<Arc<Image>> =
-        LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg, include_bytes!("../icons/mascot.svg").to_vec())));
-    img(MASCOT.clone()).size(size).flex_none()
-}
-
 fn question(
     title: &'static str,
     text: String,

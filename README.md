@@ -49,7 +49,7 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
   the first ancestors who have died, and proposes evidence and missing parents. It stops after ten people or when your Claude plan runs low, lists what only you can answer or
   open, and goes on from there the next time.
 - "Check the tree" looks for impossible dates, people who are in the tree twice and facts without a source.
-- "Verify" and "Find relatives" search for the records of one person. Click the person in the tree, then the acorn above
+- "Verify" and "Find relatives" search for the records of one person. Click the person in the tree, then the robot above
   the name.
 - Claude reads handwriting from enlarged slices of the picture, at least three times as large as the page is shown, and
   names letter by letter. For records of Lithuania and its neighbours it has a guide to the languages, names and archives.

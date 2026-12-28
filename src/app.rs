@@ -2,7 +2,7 @@
 //! the view. Files are read again whenever the window gets the focus, and nothing is kept that is not
 //! in them.
 
-use crate::agent::{Agent, mascot};
+use crate::agent::Agent;
 use crate::form::Form;
 use crate::person::{PANEL_WIDTH, person_row};
 use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project};
@@ -580,11 +580,7 @@ impl App {
         let views = VIEWS.map(|(view, icon, name)| {
             let on = view == self.view;
             let mark = div().absolute().left(px(-7.0)).top(px(7.0)).w(px(3.0)).h(px(18.0)).rounded_full();
-            let button = Button::new(name).ghost().tooltip(name).selected(on);
-            let button = match view {
-                View::Agent => button.size(px(30.0)).child(mascot(px(18.0))),
-                _ => button.icon(Icon::new(icon)),
-            };
+            let button = Button::new(name).ghost().icon(Icon::new(icon)).tooltip(name).selected(on);
             let button = button.disabled(self.project.is_none());
             div().relative().when(on, |item| item.child(mark.bg(primary))).child(
                 button
