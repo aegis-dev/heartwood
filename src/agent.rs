@@ -4,28 +4,29 @@ use crate::app::{App, Outcome, View};
 use crate::attach::Attachment;
 use crate::claude::{self, Event, Question, Status};
 use crate::dates::readable;
+use crate::project::Person;
 use crate::proposals::{self, Proposal, State};
-use crate::research::{Reader, with_living};
-use crate::settings::local_dir;
-use crate::skills;
+use crate::research::{self, Reader, with_living};
+use crate::settings::{self, Settings, local_dir};
 use crate::tree::display_name;
+use crate::{browser, skills, web};
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, AppContext, Context, Entity, ExternalPaths, FontWeight, Image, ImageFormat, Img, InteractiveElement,
+    IntoElement, ParentElement, PathPromptOptions, Pixels, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, img, prelude::FluentBuilder, px,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::{Arc, LazyLock};
 
 /// What Claude can be asked with one click
 #[derive(Clone, Copy, PartialEq)]
@@ -70,6 +71,10 @@ const TASKS: [(Task, &str, &str); 5] = [
 /// How many names of attached files a message has. A folder can have hundreds.
 const LISTED: usize = 50;
 
+/// The height of the text box with one line, and of the button beside it
+const FIELD: Pixels = px(37.0);
+
+const EXTENSION: &str = "https://claude.ai/chrome";
 const SETUP: &str = "https://code.claude.com/docs/en/setup";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,6 +141,12 @@ pub struct Agent {
     pub status: Status,
     chat: Chat,
     proposals: Vec<Proposal>,
+    /// Who may be alive, but is shown to Claude
+    shown: Vec<String>,
+    /// How many are not
+    hidden: usize,
+    /// Is Claude in Chrome in one of the browsers here?
+    extension: bool,
     /// A task had to wait because there is no place to search
     needs_resources: bool,
     /// Before the tree is verified: also relatives who may be alive?
@@ -176,6 +187,9 @@ impl Agent {
             status: Status::Unknown,
             chat: Chat::default(),
             proposals: Vec::new(),
+            shown: Vec::new(),
+            hidden: 0,
+            extension: false,
             needs_resources: false,
             asks_living: false,
             asks_far: false,
@@ -198,12 +212,23 @@ impl Agent {
         self.attached.clear();
         let text = local_dir(tree).ok().and_then(|dir| fs::read_to_string(dir.join("chat.json")).ok());
         self.chat = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        self.shown = research::shown(tree);
         self.read_proposals(tree);
         self.scroll.scroll_to_bottom();
     }
 
     pub fn read_proposals(&mut self, tree: &Path) {
         self.proposals = proposals::list(tree);
+    }
+
+    /// Is there nothing that the user may have installed meanwhile?
+    pub fn is_ready(&self) -> bool {
+        self.status == Status::Ready && self.extension
+    }
+
+    pub fn count_hidden(&mut self, people: &[Person]) {
+        let hidden = research::may_be_alive(people).into_iter().filter(|(p, _)| !self.shown.contains(&p.id));
+        self.hidden = hidden.count();
     }
 
     fn keep(&self, tree: &Path) {
@@ -254,6 +279,7 @@ fn doing(tool: &str, times: usize) -> String {
         "suggest_resource" => ("Suggested a place to search", "Suggested places to search"),
         "Agent" => ("Sent a helper to search", "Sent helpers to search"),
         "write_note" => ("Wrote a research note", "Wrote research notes"),
+        browser if browser.starts_with("mcp__claude-in-chrome__") => ("Used your browser", "Used your browser"),
         other => (other, other),
     };
     if times > 1 { format!("{many} ({times})") } else { one.into() }
@@ -265,11 +291,11 @@ impl App {
         if cfg!(test) {
             return;
         }
-        let status = cx.background_spawn(async { claude::status() });
+        let status = cx.background_spawn(async { (claude::status(), browser::has_extension()) });
         cx.spawn(async move |app, cx| {
             let status = status.await;
             app.update(cx, |app, cx| {
-                app.agent.status = status;
+                (app.agent.status, app.agent.extension) = status;
                 cx.notify();
             })
             .ok();
@@ -408,6 +434,29 @@ impl App {
         Ok(())
     }
 
+    pub fn includes_living(&self) -> bool {
+        self.agent.chat.living
+    }
+
+    pub fn include_living(&mut self, living: bool, cx: &mut Context<Self>) {
+        self.agent.chat.living = living;
+        self.agent.keep(&self.dir());
+        cx.notify();
+    }
+
+    pub fn is_shown(&self, id: &str) -> bool {
+        self.agent.shown.iter().any(|shown| shown == id)
+    }
+
+    pub fn show_to_claude(&mut self, id: &str, show: bool) -> Outcome {
+        self.agent.shown.retain(|shown| shown != id);
+        if show {
+            self.agent.shown.push(id.into());
+        }
+        research::set_shown(&self.dir(), &self.agent.shown)?;
+        self.reload()
+    }
+
     fn start_run(&mut self, left: usize, cx: &mut Context<Self>) -> Outcome {
         self.agent.asks_far = false;
         let from = self.inspected().map(|p| p.id.clone());
@@ -466,7 +515,7 @@ impl App {
     fn start_search(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(person) = self.inspected().cloned() else {
             self.show(View::Tree, window, cx);
-            window.push_notification("Click someone, then the robot above their name.", cx);
+            window.push_notification("Click someone, then the acorn above their name.", cx);
             return Ok(());
         };
         if self.project.as_ref().is_some_and(|p| p.resources.is_empty()) {
@@ -475,10 +524,10 @@ impl App {
         }
         let reader = Reader::open(&self.dir(), self.agent.chat.living)?;
         if reader.find_open(&person.id).is_err() {
-            return Err(format!(
-                "{} may be alive and is hidden from Claude. Tick \"Include living people\" to go on.",
-                display_name(&person)
-            ));
+            let text = format!("{} may be alive and is hidden from Claude.", display_name(&person));
+            window.push_notification(text, cx);
+            self.show_hidden(Some(person.id), window, cx);
+            return Ok(());
         }
         let (what, skill) = match task {
             Task::Verify => ("Verify", "verify"),
@@ -518,6 +567,8 @@ impl App {
                 text,
                 session: chat.session.as_deref(),
                 living: chat.living,
+                browser: cx.global::<Settings>().browser == Some(true)
+                    && self.project.iter().flat_map(|p| &p.resources).any(web::signs_in),
                 model: None,
             })
         });
@@ -673,7 +724,7 @@ impl App {
         let theme = cx.theme();
         let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.accent);
         let about = "Claude can go through the tree and propose changes. Nothing is changed until you accept it, and \
-                     people who may be alive stay hidden from Claude unless you allow it.";
+                     people who may be alive stay hidden from Claude until you say otherwise.";
         let tasks = (self.agent.status == Status::Ready).then(|| {
             let person = self.inspected().map(|p| display_name(p).to_string());
             // the first thing to do with a new tree
@@ -712,7 +763,13 @@ impl App {
         div()
             .v_flex()
             .gap_4()
-            .child(div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("Claude"))
+            .child(
+                div().h_flex().gap_3().child(mascot(px(44.0))).child(
+                    div()
+                        .child(div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("Research"))
+                        .child(div().text_sm().text_color(muted).child("Runs Claude Code")),
+                ),
+            )
             .child(div().text_color(muted).child(about))
             .children(self.setup(cx))
             .children(self.questions(cx))
@@ -724,7 +781,8 @@ impl App {
         let resources = self.resource_question(cx).map(IntoElement::into_any_element);
         let living = self.living_question(cx).map(IntoElement::into_any_element);
         let far = self.far_question(cx).map(IntoElement::into_any_element);
-        [resources, living, far].into_iter().flatten().collect()
+        let browser = self.browser_question(cx).map(IntoElement::into_any_element);
+        [resources, living, far, browser].into_iter().flatten().collect()
     }
 
     /// Claude asks for places to search before it starts
@@ -753,22 +811,62 @@ impl App {
         });
         let first = first.ok().filter(|names| !names.is_empty());
         let first = first.map(|names| format!(" The first would be {names}.")).unwrap_or_default();
+        let who = match self.agent.hidden {
+            _ if self.agent.chat.living => "All of them are shown to Claude in this chat.".into(),
+            0 => "Nobody is hidden from Claude any more.".into(),
+            1 => "One person is hidden from Claude, because nothing in the tree says that they have died.".into(),
+            n => format!("{n} people are hidden from Claude, because nothing in the tree says that they have died."),
+        };
         let text = format!(
-            "Your closest relatives may be alive, and records of the last hundred years are often closed. It is best to \
-             start with the first parents or grandparents who have died.{first}"
+            "{who} Look through the list first: someone may only lack the mark. Records of the last hundred years are \
+             often closed, so it is best to start with the first parents or grandparents who have died.{first}"
         );
-        let answer = |id: &'static str, label: &'static str, living: bool| {
-            Button::new(id).label(label).on_click(cx.listener(move |app, _, _, cx| {
-                app.agent.chat.living = living;
-                (app.agent.asks_living, app.agent.asks_far) = (false, true);
+        let go = Button::new("only-dead").primary().label("Go on").on_click(cx.listener(|app, _, _, cx| {
+            (app.agent.asks_living, app.agent.asks_far) = (false, true);
+            cx.notify();
+        }));
+        let see = Button::new("see-hidden").label("See who may be alive");
+        let see = see.on_click(cx.listener(|app, _, window, cx| app.show_hidden(None, window, cx)));
+        Some(question("Has someone died who is not marked?", text, go, see, cx))
+    }
+
+    /// Sites with a login are for the user's own browser, if they allow it. Asked once.
+    fn browser_question(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let sites = self.project.iter().flat_map(|p| &p.resources).filter(|r| web::signs_in(r));
+        let sites = sites.map(|r| r.title.as_str()).collect::<Vec<_>>().join(", ");
+        if sites.is_empty() || self.agent.status != Status::Ready || cx.global::<Settings>().browser.is_some() {
+            return None;
+        }
+        let decide = |id: &'static str, label: &'static str, allow: bool| {
+            Button::new(id).label(label).on_click(cx.listener(move |_, _, _, cx| {
+                settings::change(cx, |settings| settings.browser = Some(allow));
                 cx.notify();
             }))
         };
-        let (dead, all) = (
-            answer("only-dead", "Start with those who have died", false),
-            answer("all", "Include living people", true),
-        );
-        Some(question("Verify relatives who may be alive too?", text, dead.primary(), all, cx))
+        let never = decide("no-browser", "No, I will do that", false);
+        Some(if self.agent.extension {
+            let text = format!(
+                "Your resources need an account: {sites}. With Claude in Chrome, which is in your browser, Claude can \
+                 search there while you are signed in. It works in tabs of its own that you can watch, and only reads. \
+                 Your passwords stay with you. Keep the browser open. You can change this in Preferences."
+            );
+            let allow = decide("use-browser", "Let Claude use my browser", true).primary();
+            question("May Claude use sites where you are signed in?", text, allow, never, cx)
+        } else {
+            let text = format!(
+                "Your resources need an account: {sites}. Claude can search there in your own browser, where you are \
+                 signed in, with Anthropic's extension Claude in Chrome. Add it to Chrome or Edge, sign in to it with \
+                 the account that you use for Claude Code, restart the browser, and come back."
+            );
+            let get = Button::new("get-extension").primary().label("Set up Claude in Chrome");
+            question(
+                "Claude can't open sites with a login yet",
+                text,
+                get.on_click(|_, _, cx| cx.open_url(EXTENSION)),
+                never,
+                cx,
+            )
+        })
     }
 
     fn far_question(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -861,17 +959,22 @@ impl App {
 
     fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let agent = &self.agent;
-        let living = Checkbox::new("living").label("Include living people").checked(agent.chat.living);
-        let living = living.disabled(agent.running.is_some()).on_click(cx.listener(|app, checked, _, cx| {
-            app.agent.chat.living = *checked;
-            app.agent.keep(&app.dir());
-            cx.notify();
-        }));
+        let living = match agent.hidden {
+            _ if agent.chat.living => Some("People who may be alive are shown to Claude".into()),
+            0 => None,
+            1 => Some("1 person is hidden from Claude".into()),
+            hidden => Some(format!("{hidden} people are hidden from Claude")),
+        };
+        let living = living.map(|label: String| {
+            let button = Button::new("hidden").ghost().small().label(label).tooltip("See who and why");
+            let button = button.disabled(agent.running.is_some());
+            button.on_click(cx.listener(|app, _, window, cx| app.show_hidden(None, window, cx)))
+        });
         let button = if agent.running.is_some() {
-            let stop = Button::new("stop").icon(Icon::new(IconName::Square)).tooltip("Stop");
+            let stop = Button::new("stop").size(FIELD).icon(Icon::new(IconName::Square)).tooltip("Stop");
             stop.on_click(cx.listener(|app, _, _, cx| app.stop_claude(cx)))
         } else {
-            let send = Button::new("send").primary().icon(Icon::new(IconName::ArrowUp)).tooltip("Send");
+            let send = Button::new("send").primary().size(FIELD).icon(Icon::new(IconName::ArrowUp)).tooltip("Send");
             let send = send.loading(agent.copying).disabled(agent.status != Status::Ready || agent.copying);
             send.on_click(cx.listener(|app, _, window, cx| app.send(window, cx)))
         };
@@ -928,7 +1031,7 @@ impl App {
                     .child(div().flex_1().min_w_0().id("message").child(field))
                     .child(button),
             )
-            .child(div().h_flex().gap_2().child(living).child(div().flex_1()).children(attach).children(fresh))
+            .child(div().h_flex().gap_2().children(living).child(div().flex_1()).children(attach).children(fresh))
     }
 
     fn proposal_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1089,6 +1192,13 @@ impl App {
 }
 
 /// Something that Claude needs to know first, with two answers
+/// Heartwood's own: an acorn, from which a tree grows
+pub fn mascot(size: Pixels) -> Img {
+    static MASCOT: LazyLock<Arc<Image>> =
+        LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg, include_bytes!("../icons/mascot.svg").to_vec())));
+    img(MASCOT.clone()).size(size).flex_none()
+}
+
 fn question(
     title: &'static str,
     text: String,
@@ -1140,7 +1250,7 @@ mod tests {
         }
         let mut test = Test::start(tree, cx).await;
         let app = test.app.clone();
-        test.act(|window, cx| window.click("Claude", cx));
+        test.act(|window, cx| window.click("Research", cx));
         test.act(|window, _| assert!(window.try_find("task 0").is_none(), "not signed in"));
         test.act(|_, cx| {
             app.update(cx, |app, cx| {
@@ -1162,7 +1272,7 @@ mod tests {
 
         test.act(|window, cx| window.click("proposed 1", cx));
         test.act(|window, _| window.find("is-verified"));
-        test.act(|window, cx| window.click("Claude", cx));
+        test.act(|window, cx| window.click("Research", cx));
         test.act(|window, cx| window.click("undo 1", cx));
         assert!(!verified(&mut test));
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
@@ -1176,7 +1286,7 @@ mod tests {
         import::import(tree, Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
         let mut test = Test::start(tree, cx).await;
         let app = test.app.clone();
-        test.act(|window, cx| window.click("Claude", cx));
+        test.act(|window, cx| window.click("Research", cx));
         test.act(|_, cx| {
             app.update(cx, |app, cx| {
                 app.agent.add(By::User, "Hello");
@@ -1213,7 +1323,7 @@ mod tests {
         let mut test = Test::start(tree, cx).await;
         let app = test.app.clone();
         test.act(|_, cx| app.update(cx, |app, _| app.agent.status = Status::Ready));
-        test.act(|window, cx| window.click("Claude", cx));
+        test.act(|window, cx| window.click("Research", cx));
         test.act(|window, cx| window.click("task 2", cx)); // nobody is chosen: back to the tree
         let card = test.card("Edith Marsh");
         test.act(|window, cx| window.click(card, cx));
@@ -1239,14 +1349,27 @@ mod tests {
         }
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.contains("covers: births, graves, sermons\n") && !text.contains("login"), "{text}");
-        test.act(|window, cx| window.click("Claude", cx));
+        test.act(|window, cx| window.click("Research", cx));
         test.act(|window, _| assert!(window.try_find("add-resource").is_none()));
         // living relatives are the user's decision
         test.act(|window, cx| window.click("task 0", cx));
         test.act(|window, _| {
             window.find("only-dead");
-            window.find("all");
+            window.find("see-hidden");
         });
+        // someone who only lacks the mark
+        test.act(|window, cx| app.update(cx, |app, cx| app.show_hidden(Some("Rose Oakley".into()), window, cx)));
+        let before = app.read_with(&test.cx, |app, _| app.agent.hidden);
+        test.act(|window, cx| window.click("show Rose Oakley", cx));
+        assert_eq!(app.read_with(&test.cx, |app, _| app.agent.hidden), before - 1);
+        assert_eq!(research::shown(tree), ["Rose Oakley"]);
+        let rose = tree.join("people/Rose Oakley.md");
+        let text = fs::read_to_string(&rose).unwrap();
+        test.act(|window, cx| window.click("died Rose Oakley", cx));
+        assert!(fs::read_to_string(&rose).unwrap().contains("deceased: true\n"));
+        test.act(|window, cx| window.click("died Rose Oakley", cx)); // undo
+        assert_eq!(fs::read_to_string(&rose).unwrap(), text);
+        test.act(|window, cx| window.close_dialog(cx));
 
         // then it goes on by itself, from person to person
         test.act(|window, cx| window.click("only-dead", cx));
@@ -1284,7 +1407,7 @@ mod tests {
         let mut test = Test::start(&tree, cx).await;
         let app = test.app.clone();
         test.act(|_, cx| app.update(cx, |app, _| app.agent.status = Status::Ready));
-        test.act(|window, cx| window.click("Claude", cx));
+        test.act(|window, cx| window.click("Research", cx));
         let files = ["Grave.jpg", "Letter.txt", "Setup.exe"].map(|name| dir.path().join(name));
         for file in &files {
             fs::write(file, "x").unwrap();

@@ -42,15 +42,14 @@ Click someone to open them in the panel on the right.
 
 ## Work with Claude
 
-The third view on the left lets Claude check the tree and search for records. You need [Claude Code](https://code.claude.com/docs/en/setup)
+The view "Research", the third on the left, lets Claude check the tree and search for records. You need [Claude Code](https://code.claude.com/docs/en/setup)
 on the computer, signed in with your own Claude account. Heartwood starts it and never sees the account.
 
 - "Verify and grow the tree" is the first thing to do after an import. Claude goes from person to person on its own, from
-  the first ancestors who have died, and proposes evidence and missing parents. Whether to include relatives who may be
-  alive is your choice. It stops after ten people or when your Claude plan runs low, lists what only you can answer or
+  the first ancestors who have died, and proposes evidence and missing parents. It stops after ten people or when your Claude plan runs low, lists what only you can answer or
   open, and goes on from there the next time.
 - "Check the tree" looks for impossible dates, people who are in the tree twice and facts without a source.
-- "Verify" and "Find relatives" search for the records of one person. Click the person in the tree, then the robot above
+- "Verify" and "Find relatives" search for the records of one person. Click the person in the tree, then the acorn above
   the name.
 - Claude reads handwriting from enlarged slices of the picture, at least three times as large as the page is shown, and
   names letter by letter. For records of Lithuania and its neighbours it has a guide to the languages, names and archives.
@@ -66,13 +65,19 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
   one by one. An accepted one can be undone as long as nobody has edited the files since.
 - What Claude reads is sent to Anthropic. People who may be alive (no death, and born less than 110 years ago or at an
   unknown time) are hidden: Claude sees neither their names nor their files. Nicknames of theirs in the notes of
-  others are not recognised. "Include living people" shows them to Claude in that chat.
+  others are not recognised. The dates of relatives count too: the husband of someone who died in 1910 is not alive.
+  Below the chat you see how many are hidden. Click there to see who and why, to say that someone has died, or to show
+  them to Claude.
 - Claude opens only the websites that you list as resources, in the second view: indexes of births and marriages, death
   records, photos of graves. It asks for some if there are none, and can propose more. It keeps to the site's
   `robots.txt` and waits between pages. A page that
   works only with scripts is opened in the Edge or Chrome of the computer, without a window and without your sign-ins.
-  Sites that forbid AI, such as metrikai.lt, stay closed. Sites that need an account or forbid programs, such as FamilySearch, are for you
+  Sites that forbid AI, such as metrikai.lt, stay closed. Sites whose terms forbid programs, such as FamilySearch, are for you
   to open: download the page and attach it.
+- For a resource that needs your account, Heartwood offers to let Claude use your own browser, where you are signed in,
+  through Anthropic's extension [Claude in Chrome](https://claude.ai/chrome). Claude works in tabs that you can watch, and
+  is told to stay on that site and only read. Without it, such a site is for you to open. Preferences, "Claude",
+  switches it on and off.
 - Claude Code gets no other tools here: no shell, no files.
 - What Claude looked at is kept on the computer, so that nothing is fetched twice. Preferences, "Storage", shows how much
   it is and clears it. A scan that proves an accepted fact is copied into the tree, and of a
@@ -144,7 +149,7 @@ file: media/Kaunas 1902.pdf
 Page 12, entry 48. The ink is faded.
 ```
 
-A place to search. With `login: true`, Claude leaves it to you:
+A place to search. With `login: true` it needs your account, and Claude opens it only in your browser and if you allow that:
 
 ```markdown
 ---

@@ -2,8 +2,7 @@
 //! the view. Files are read again whenever the window gets the focus, and nothing is kept that is not
 //! in them.
 
-use crate::agent::Agent;
-use crate::claude::Status;
+use crate::agent::{Agent, mascot};
 use crate::form::Form;
 use crate::person::{PANEL_WIDTH, person_row};
 use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project};
@@ -65,7 +64,7 @@ pub enum View {
 const VIEWS: [(View, assets::IconName, &str); 3] = [
     (View::Tree, assets::IconName::Network, "Tree"),
     (View::Sources, assets::IconName::BookOpen, "Sources"),
-    (View::Agent, assets::IconName::Bot, "Claude"),
+    (View::Agent, assets::IconName::Bot, "Research"),
 ];
 
 /// What the panel beside the tree shows besides the person being inspected
@@ -133,6 +132,9 @@ impl App {
             cx.observe_window_activation(window, |app, window, cx| {
                 if window.is_window_active() && app.form.is_none() {
                     let outcome = app.reload();
+                    if app.view == View::Agent && !app.agent.is_ready() {
+                        app.look_for_claude(cx);
+                    }
                     app.report(outcome, window, cx);
                 }
             }),
@@ -184,6 +186,7 @@ impl App {
         self.search.update(cx, |search, cx| search.set_placeholder(placeholder, window, cx));
         self.project = Some(project);
         self.agent.open(dir);
+        self.count_hidden();
         self.tree = Tree::default();
         self.tree.next = Some(Go::Open);
         self.view = View::Tree;
@@ -223,6 +226,11 @@ impl App {
         self.people().get(self.tree.inspecting?)
     }
 
+    fn count_hidden(&mut self) {
+        let people = self.project.as_ref().map_or(&[][..], |project| &project.people);
+        self.agent.count_hidden(people);
+    }
+
     /// Reads the folder again. Nothing moves unless a file has changed.
     pub fn reload(&mut self) -> Outcome {
         let Some(old) = &self.project else { return Ok(()) };
@@ -242,6 +250,7 @@ impl App {
             }
             self.project = Some(new);
         }
+        self.count_hidden();
         if let Some(p) = self.inspected() {
             self.note = self.note_of(PEOPLE, &p.id)?;
         }
@@ -306,7 +315,7 @@ impl App {
         if !self.unsaved(window, cx) {
             (self.view, self.form) = (view, None);
             self.focus.focus(window, cx);
-            if view == View::Agent && self.agent.status != Status::Ready {
+            if view == View::Agent && !self.agent.is_ready() {
                 self.look_for_claude(cx);
             }
             cx.notify();
@@ -565,7 +574,11 @@ impl App {
         let views = VIEWS.map(|(view, icon, name)| {
             let on = view == self.view;
             let mark = div().absolute().left(px(-7.0)).top(px(7.0)).w(px(3.0)).h(px(18.0)).rounded_full();
-            let button = Button::new(name).ghost().icon(Icon::new(icon)).tooltip(name).selected(on);
+            let button = Button::new(name).ghost().tooltip(name).selected(on);
+            let button = match view {
+                View::Agent => button.size(px(30.0)).child(mascot(px(18.0))),
+                _ => button.icon(Icon::new(icon)),
+            };
             let button = button.disabled(self.project.is_none());
             div().relative().when(on, |item| item.child(mark.bg(primary))).child(
                 button

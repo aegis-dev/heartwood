@@ -22,6 +22,8 @@ pub struct Settings {
     pub light: String,
     pub dark: String,
     pub font: String,
+    /// May Claude use the user's own browser for sites with a login? None if not asked yet
+    pub browser: Option<bool>,
 }
 
 impl Global for Settings {}
@@ -34,6 +36,7 @@ impl Default for Settings {
             light: "Heartwood Light".into(),
             dark: "Heartwood Dark".into(),
             font: "Source Sans 3".into(),
+            browser: None,
         }
     }
 }

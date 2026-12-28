@@ -312,7 +312,7 @@ impl App {
                 cx.notify();
             }
         }));
-        let login = Checkbox::new("login").label("Only I can open it: it needs an account, or forbids programs");
+        let login = Checkbox::new("login").label("It needs my account");
         let login = login.checked(form.login).on_click(cx.listener(|app, checked, _, cx| {
             if let Some(form) = &mut app.form {
                 form.login = *checked;

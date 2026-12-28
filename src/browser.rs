@@ -10,6 +10,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use url::Url;
 
+/// Its id in the Chrome Web Store
+const EXTENSION: &str = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
+
 /// Some archives take half a minute for a page
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -27,6 +30,25 @@ pub fn find() -> Option<PathBuf> {
     let linux = std::env::split_paths(&path).filter(|dir| dir.is_absolute()).flat_map(|dir| names.map(|n| dir.join(n)));
     let found = windows.chain(mac).chain(linux.collect::<Vec<_>>()).find(|path| path.is_file());
     found.filter(|_| !cfg!(test))
+}
+
+/// Is Claude in Chrome, Anthropic's extension, in one of the browsers?
+pub fn has_extension() -> bool {
+    let dir = |name: &str| std::env::var_os(name).map(PathBuf::from).unwrap_or_default();
+    let (windows, home) = (dir("LOCALAPPDATA"), dir("HOME"));
+    let mac = home.join("Library/Application Support");
+    let browsers = [
+        windows.join("Google/Chrome/User Data"),
+        windows.join("Microsoft/Edge/User Data"),
+        windows.join("BraveSoftware/Brave-Browser/User Data"),
+        mac.join("Google/Chrome"),
+        mac.join("Microsoft Edge"),
+        home.join(".config/google-chrome"),
+        home.join(".config/microsoft-edge"),
+        home.join(".config/chromium"),
+    ];
+    let profiles = browsers.iter().filter_map(|dir| std::fs::read_dir(dir).ok()).flatten().flatten();
+    profiles.map(|profile| profile.path().join("Extensions").join(EXTENSION)).any(|dir| dir.is_dir())
 }
 
 /// The page as it is after its scripts have run

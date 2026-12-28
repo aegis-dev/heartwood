@@ -23,6 +23,8 @@ cargo fmt && cargo clippy
   `src/proposals.rs` keeps, applies and undoes what it proposes. `src/skills.rs` and the texts in `src/skills/` tell Claude how to work:
   keep them short and true for any region. What is special to one goes into a guide that Claude opens when it needs it.
 - `src/extension.rs` packs this program as an extension for the Claude desktop app, which starts it with `--mcp --guide`.
+- `src/living.rs` lists who is hidden from Claude and why. `icons/mascot.svg` is Heartwood's own: Claude Code's name, logo
+  and mascot may not be used as ours.
 - `src/attach.rs` takes in the files and folders that the user gives to Claude.
 - `src/web.rs` fetches pages for Claude and keeps them: only from the sites under resources/, by their robots.txt.
 - `src/browser.rs` runs the computer's own browser without a window for pages that need scripts.

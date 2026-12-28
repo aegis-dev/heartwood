@@ -15,6 +15,7 @@ mod gedcom;
 mod import;
 mod kin;
 mod layout;
+mod living;
 mod mcp;
 mod note;
 mod person;
@@ -59,7 +60,7 @@ fn main() {
         let options: Vec<_> = arguments.collect();
         let has = |name: &str| options.iter().any(|option| option == name);
         // the extension writes what was chosen behind an equals sign
-        return mcp::serve(tree, has("--living") || has("--living=true"), has("--guide"));
+        return mcp::serve(tree, has("--living") || has("--living=true"), has("--guide"), has("--browser"));
     }
     let folder = first.and_then(|dir| std::path::absolute(dir).ok());
     gpui_kit::application().with_assets(Assets).run(move |cx| {

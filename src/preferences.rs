@@ -5,6 +5,7 @@ use crate::theme::{self, THEMES};
 use crate::{extension, web};
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonGroup};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
@@ -218,11 +219,20 @@ impl Preferences {
 impl Preferences {
     fn claude(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
-        let first = "Claude in Heartwood, the third view on the left, uses Claude Code on this computer with your own \
-                     account. There is nothing to set here.";
+        let first = "Claude in Heartwood, in the view Research, uses Claude Code on this computer with your own \
+                     account.";
         let second = "You can also work with the tree in the Claude desktop app. Save the extension, double-click it, and \
                       choose the folder of your tree. Then ask Claude there to check the tree or to verify someone. Its \
                       proposals appear here, in the same view. After an update of Heartwood, save and install it again.";
+        let own = "Claude then searches in tabs of its own in Chrome or Edge, where you are signed in, and only reads. This \
+                   needs Anthropic's extension Claude in Chrome. Sites that forbid programs or AI stay closed.";
+        let browser = Checkbox::new("browser").label("Let Claude use my browser for resources that need my account");
+        let browser = browser.checked(cx.global::<Settings>().browser == Some(true));
+        let browser = browser.on_click(cx.listener(|_, checked: &bool, _, cx| {
+            let checked = *checked;
+            settings::change(cx, |settings| settings.browser = Some(checked));
+            cx.notify();
+        }));
         let save = Button::new("save-extension").label("Save the extension…");
         let save = save.on_click(cx.listener(|_, _, window, cx| {
             let tree = cx.global::<Settings>().folder.clone();
@@ -246,6 +256,8 @@ impl Preferences {
             .items_start()
             .gap_3()
             .child(div().text_color(muted).child(first))
+            .child(browser)
+            .child(div().text_color(muted).child(own))
             .child(div().pt_2().font_weight(FontWeight::BOLD).child("In the Claude desktop app"))
             .child(div().text_color(muted).child(second))
             .child(save)

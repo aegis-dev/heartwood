@@ -47,7 +47,7 @@ fn manifest(program: &str, tree: Option<&Path>) -> Value {
             "tree": folder,
             "living": {
                 "type": "boolean",
-                "title": "Include living people",
+                "title": "Show people who may be alive",
                 "description": "Without this, people who may be alive are hidden from Claude",
                 "default": false,
             },

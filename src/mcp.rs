@@ -19,11 +19,13 @@ pub struct Server {
     living: bool,
     /// Whether Claude has to be told here how to work. Heartwood itself tells it with each task.
     guide: bool,
+    /// May Claude use the user's browser?
+    browser: bool,
 }
 
 /// Answers until Claude closes the connection
-pub fn serve(tree: PathBuf, living: bool, guide: bool) {
-    let server = Server { tree, living, guide };
+pub fn serve(tree: PathBuf, living: bool, guide: bool, browser: bool) {
+    let server = Server { tree, living, guide, browser };
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
@@ -34,6 +36,15 @@ pub fn serve(tree: PathBuf, living: bool, guide: bool) {
         }
     }
 }
+
+/// For a site where the user is signed in
+const BROWSER: &str = "\
+This site needs the user's sign-in, so open it in their browser with the claude-in-chrome tools, in a new tab.
+- Stay on this site. Search, open and read only: never write to anyone, order, pay, or change anything in the account.
+- Go slowly, a page every few seconds.
+- If the browser does not answer, or nobody is signed in, do not try to sign in. Ask the user to open the browser, sign
+  in there and tell you to go on. While the user is away, make that a line with `Question:` and go on without the site.
+- As evidence give the address. Ask the user to save and attach a scan that proves something.";
 
 const START: &str = "\
 - The user works with the tree in the program Heartwood and decides about your proposals there. When they want to check
@@ -288,6 +299,9 @@ impl Server {
         let reader = Reader::open(&self.tree, self.living)?;
         match tool {
             "open_page" => {
+                if self.browser && web::for_browser(&self.tree, &reader.project.resources, text(input, "url"))? {
+                    return Ok(vec![Shown::Text(BROWSER.into())]);
+                }
                 let again = input["again"].as_bool().unwrap_or(false);
                 let page = web::open(&self.tree, &reader.project.resources, text(input, "url"), again)?;
                 let Some((url, scans)) = web::listed_scan(&page, part(input))? else {
@@ -574,7 +588,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         import::import(dir.path(), Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
         let tree = dir.path().to_path_buf();
-        (dir, Server { tree, living, guide: false })
+        (dir, Server { tree, living, guide: false, browser: false })
     }
 
     fn call(server: &Server, tool: &str, input: Value) -> (String, bool) {

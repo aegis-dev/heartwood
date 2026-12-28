@@ -96,6 +96,28 @@ fn allowed(resources: &[Resource], url: &Url) -> Result<(), String> {
     Ok(())
 }
 
+/// Does a site need the user's account, without forbidding programs?
+pub fn signs_in(resource: &Resource) -> bool {
+    resource.login && resource.url.as_deref().is_some_and(|url| !by_hand(url))
+}
+
+/// Is this a page for the user's own browser? Then the site must not turn Claude away.
+pub fn for_browser(tree: &Path, resources: &[Resource], url: &str) -> Result<bool, String> {
+    let url = address(url)?;
+    let open: Vec<Resource> = resources.iter().filter(|r| signs_in(r)).cloned().collect();
+    let open: Vec<Resource> = open.into_iter().map(|r| Resource { login: false, ..r }).collect();
+    if allowed(resources, &url).is_ok() || allowed(&open, &url).is_err() {
+        return Ok(false);
+    }
+    public(&url)?;
+    let dir = site_dir(tree, &url)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+    if !robots(&dir, &url).allows(&url) {
+        return Err(format!("{url} asks programs not to open this page, so not in the user's browser either."));
+    }
+    Ok(true)
+}
+
 /// Trees can come from other people, and must not lead Claude into the user's own network
 fn public(url: &Url) -> Result<(), String> {
     let own = |ip: IpAddr| match ip.to_canonical() {
@@ -755,6 +777,9 @@ pub mod tests {
         assert!(!allowed("https://www.familysearch.org", "https://www.familysearch.org/ark"));
         let login = Resource { login: true, ..resource("https://example.org") };
         assert!(self::allowed(&[login], &address("https://example.org/").unwrap()).is_err());
+        let login = |url| Resource { login: true, ..resource(url) };
+        assert!(signs_in(&login("https://example.org")) && !signs_in(&login("https://www.geni.com")));
+        assert!(!signs_in(&resource("https://example.org")));
     }
 
     #[test]

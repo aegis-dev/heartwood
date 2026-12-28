@@ -25,6 +25,19 @@ const SEARCHER_TOOLS: [&str; 10] = [
     "zoom",
 ];
 
+/// Enough of Claude in Chrome to search and read: no scripts, uploads or recordings
+const BROWSER_TOOLS: [&str; 9] = [
+    "tabs_context_mcp",
+    "tabs_create_mcp",
+    "tabs_close_mcp",
+    "navigate",
+    "computer",
+    "find",
+    "form_input",
+    "read_page",
+    "get_page_text",
+];
+
 /// Whether Claude can be asked something
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
@@ -104,6 +117,8 @@ pub struct Question<'a> {
     pub session: Option<&'a str>,
     /// May living people be named?
     pub living: bool,
+    /// May Claude use the user's browser, through Anthropic's extension?
+    pub browser: bool,
     /// Another model than `MODEL`
     pub model: Option<&'a str>,
 }
@@ -120,6 +135,9 @@ fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<E
     if question.living {
         args.push(json!("--living"));
     }
+    if question.browser {
+        args.push(json!("--browser"));
+    }
     let servers = json!({"mcpServers": {"heartwood": {"type": "stdio", "command": this, "args": args}}});
     // in files, because Windows limits what can be on a command line
     let (config, rules) = (question.dir.join("servers.json"), question.dir.join("rules.md"));
@@ -135,6 +153,10 @@ fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<E
         "model": SEARCHER,
         "maxTurns": 60, // some 20 pages
     }});
+    let mut allowed = String::from("mcp__heartwood,Agent");
+    if question.browser {
+        BROWSER_TOOLS.iter().for_each(|tool| allowed += &format!(",mcp__claude-in-chrome__{tool}"));
+    }
     let mut command = command(program);
     command
         // Claude waits for the searcher, and has no other helpers
@@ -143,12 +165,14 @@ fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<E
         .current_dir(question.dir)
         .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .args(["--include-partial-messages", "--strict-mcp-config", "--disable-slash-commands"])
-        .args(["--tools", "Agent", "--allowedTools", "mcp__heartwood,Agent", "--permission-mode", "dontAsk"])
+        .args(["--tools", "Agent", "--allowedTools", &allowed, "--permission-mode", "dontAsk"])
         .args(["--setting-sources", "", "--mcp-config"])
         .arg(&config)
         .arg("--system-prompt-file")
         .arg(&rules)
         .args(["--model", question.model.unwrap_or(MODEL), "--agents", &agents.to_string()]);
+    // --strict-mcp-config leaves its tools in
+    command.arg(if question.browser { "--chrome" } else { "--no-chrome" });
     if let Some(session) = question.session {
         command.args(["--resume", session]);
     }
@@ -279,6 +303,7 @@ mod tests {
                 text: "Hi\nyou",
                 session: Some("7"),
                 living: false,
+                browser: false,
                 model: Some("haiku"),
             };
             let (events, mut child) = start(&program, Path::new("/app"), &question).unwrap();
@@ -313,7 +338,7 @@ mod tests {
         }
         assert_eq!(status(), Status::Ready);
         let this = root.join("target/debug").join(format!("heartwood{}", std::env::consts::EXE_SUFFIX));
-        let question = Question { tree: &tree, dir: &work, text, session: None, living: false, model };
+        let question = Question { tree: &tree, dir: &work, text, session: None, living: false, browser: false, model };
         let (events, mut child) = start(&find().unwrap(), &this, &question).unwrap();
         let events: Vec<Event> = events.iter().collect();
         child.wait().unwrap();

@@ -3,9 +3,11 @@
 use crate::dates::{this_year, year_of};
 use crate::kin::Kin;
 use crate::project::{self, PEOPLE, Person, Project, RESOURCES, SOURCES, Source};
+use crate::settings::local_dir;
 use crate::tree::{display_name, years};
 use crate::web;
 use regex::Regex;
+use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -14,6 +16,11 @@ use std::sync::LazyLock;
 const LONGEST_LIFE: i32 = 110;
 /// Nobody becomes a parent before
 const YOUNGEST_PARENT: i32 = 13;
+/// Nor after, with some years to spare
+const OLDEST_MOTHER: i32 = 60;
+const OLDEST_FATHER: i32 = 90;
+
+const SHOWN: &str = "shown.json";
 
 pub struct Reader {
     pub project: Project,
@@ -24,22 +31,33 @@ pub struct Reader {
     hidden: Vec<bool>,
 }
 
-/// Without a death, everyone may be alive who is not too old for it, by their own birth or that of a descendant
-fn living(people: &[Person], this_year: i32) -> Vec<bool> {
+/// The latest year in which each can have been born, by their own birth or by the dates of their relatives
+fn latest_births(people: &[Person], this_year: i32) -> Vec<i32> {
     let year = |date: &Option<String>| date.as_deref().and_then(year_of);
-    // the latest year in which someone can have been born
     let mut latest: Vec<i32> = people.iter().map(|p| year(&p.born).unwrap_or(i32::MAX)).collect();
-    // each round goes up one generation, and a loop of ancestors must end too
+    let died: Vec<Option<i32>> = people.iter().map(|p| year(&p.died)).collect();
+    // each round goes one generation further, and a loop of ancestors must end too
     for _ in 0..people.len() {
         let mut changed = false;
-        for (i, p) in people.iter().enumerate() {
-            let limit = latest[i].saturating_sub(YOUNGEST_PARENT);
-            if latest[i] == i32::MAX || limit < this_year - 40 * LONGEST_LIFE {
-                continue;
+        let mut limit = |latest: &mut Vec<i32>, i: usize, year: i32| {
+            if people[i].born.is_none() && year < latest[i] && year > this_year - 40 * LONGEST_LIFE {
+                (latest[i], changed) = (year, true);
             }
-            for &parent in p.parents.iter().filter(|q| people[**q].born.is_none()) {
-                if limit < latest[parent] {
-                    (latest[parent], changed) = (limit, true);
+        };
+        for (i, p) in people.iter().enumerate() {
+            for &parent in &p.parents {
+                let mother = people[parent].sex.as_deref() == Some("F");
+                let own = latest[i];
+                limit(&mut latest, parent, own.saturating_sub(YOUNGEST_PARENT));
+                let oldest = latest[parent].saturating_add(if mother { OLDEST_MOTHER } else { OLDEST_FATHER });
+                limit(&mut latest, i, oldest);
+                if let Some(died) = died[parent] {
+                    limit(&mut latest, i, died + 1); // a father can die before the birth
+                }
+            }
+            for &partner in &p.partners {
+                if let Some(died) = died[partner] {
+                    limit(&mut latest, i, died - YOUNGEST_PARENT);
                 }
             }
         }
@@ -47,7 +65,38 @@ fn living(people: &[Person], this_year: i32) -> Vec<bool> {
             break;
         }
     }
+    latest
+}
+
+/// Without a death, everyone may be alive who is not too old for it
+fn living(people: &[Person], this_year: i32) -> Vec<bool> {
+    let latest = latest_births(people, this_year);
     people.iter().zip(latest).map(|(p, born)| !p.deceased && born > this_year - LONGEST_LIFE).collect()
+}
+
+/// Who may be alive and why, the oldest first: they are the likeliest to have died without the tree saying so
+pub fn may_be_alive(people: &[Person]) -> Vec<(&Person, String)> {
+    let now = this_year();
+    let mut found: Vec<_> = people.iter().zip(latest_births(people, now)).collect();
+    found.retain(|(p, latest)| !p.deceased && *latest > now - LONGEST_LIFE);
+    found.sort_by_key(|(_, latest)| *latest);
+    let why = |p: &Person, latest| match p.born {
+        Some(_) if latest < i32::MAX => format!("No death in the tree. Would be about {} years old", now - latest),
+        _ => "No death and no birth year in the tree".into(),
+    };
+    found.into_iter().map(|(p, latest)| (p, why(p, latest))).collect()
+}
+
+/// Whom the user shows to Claude although they may be alive. It is not a fact about them, so it stays out of the tree.
+pub fn shown(tree: &Path) -> Vec<String> {
+    let text = local_dir(tree).ok().and_then(|dir| std::fs::read_to_string(dir.join(SHOWN)).ok());
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+pub fn set_shown(tree: &Path, ids: &[String]) -> Result<(), String> {
+    let dir = local_dir(tree)?;
+    let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(SHOWN), json!(ids).to_string()));
+    written.map_err(|e| format!("Could not write to {}: {e}", dir.display()))
 }
 
 /// A living person's name for the agent
@@ -79,7 +128,9 @@ impl Reader {
         let project = project::open(dir)?;
         let kin = Kin::new(&project.people, |_| true);
         let alive = living(&project.people, this_year());
-        let hidden = if show_living { vec![false; alive.len()] } else { alive.clone() };
+        let shown = shown(dir);
+        let hidden = project.people.iter().zip(&alive);
+        let hidden = hidden.map(|(p, alive)| *alive && !show_living && !shown.contains(&p.id)).collect();
         Ok(Reader { project, kin, alive, hidden })
     }
 
@@ -115,7 +166,9 @@ impl Reader {
         let i = self.find(name)?;
         if self.hidden[i] {
             return Err(
-                "This person may be alive and is hidden. The user can include living people in Heartwood.".into()
+                "This person may be alive and is hidden. In Heartwood, below the chat, the user can say that they have \
+                 died, or show them to you."
+                    .into()
             );
         }
         Ok(&self.people()[i])
@@ -291,7 +344,11 @@ impl Reader {
             let note = project::note(&project::file(&self.project.path, RESOURCES, &r.id)?)?;
             let url = r.url.as_deref().unwrap_or("no web address");
             let covers = r.covers.as_deref().unwrap_or("not said what");
-            let login = if r.login || web::by_hand(url) { "\nOnly the user can open it." } else { "" };
+            let login = match r.login || web::by_hand(url) {
+                true if web::signs_in(r) => "\nIt needs the user's account: `open_page` says what to do.",
+                true => "\nOnly the user can open it.",
+                false => "",
+            };
             Ok(format!("{}: {url}\nCovers: {covers}{login}\n{}", r.title, self.without_living(&note)))
         });
         let lines = lines.collect::<Result<Vec<_>, String>>()?;
@@ -433,9 +490,15 @@ mod tests {
             born(None, &[7]), // born in 1912 at the latest, so 114 or more
             born(None, &[6]), // a loop
             born(None, &[]),
+            born(None, &[2]),  // a father of 90 at the most, so 1990
+            born(None, &[11]), // the mother died in 1910
+            Person { died: Some("1910".into()), deceased: true, ..born(None, &[]) },
+            Person { partners: vec![11], ..born(None, &[]) }, // married to her
         ];
         let alive = living(&people, 2026);
-        assert_eq!(alive, [true, false, false, true, true, true, false, false, true]);
+        assert_eq!(alive, [true, false, false, true, true, true, false, false, true, true, false, false, false]);
+        let listed = may_be_alive(&people);
+        assert!(listed[0].0.born.as_deref() == Some("1925") && listed[0].1.contains("years old"));
     }
 
     #[test]
