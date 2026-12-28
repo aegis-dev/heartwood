@@ -2,11 +2,14 @@
 //! the account. Claude gets the tools of `mcp.rs` and no others: no shell, no files, no web. The best model decides, and
 //! can send a cheaper one to search.
 
+use crate::dates::seconds_of;
+use crate::usage::{self, Limit, Meter, Plan, Used};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 /// Reads old handwriting best of the models compared: 60 of 61 names, where Sonnet read 49 and Haiku 26
 const MODEL: &str = "opus";
@@ -57,6 +60,8 @@ pub enum Event {
     Tool(String),
     /// The user's plan is nearly used up
     Low,
+    /// What the question has cost so far
+    Used(Used),
     Done,
     Failed(String),
 }
@@ -94,6 +99,42 @@ pub fn status() -> Status {
     // a version that can't say is asked anyway, and its answer will tell
     let signed_in = answer.is_none_or(|answer| answer["loggedIn"].as_bool().unwrap_or(true));
     if signed_in { Status::Ready } else { Status::SignedOut }
+}
+
+/// How much of the user's plan is used. Asks Claude Code and not Claude, so it costs nothing. Nothing comes back for
+/// accounts without such limits, or if Claude Code changes this: it calls the question experimental.
+pub fn plan(dir: &Path) -> Option<Plan> {
+    let program = find().filter(|_| !cfg!(test))?;
+    std::fs::create_dir_all(dir).ok()?;
+    let mut command = command(&program);
+    command.current_dir(dir).args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
+    command.args(["--verbose", "--strict-mcp-config", "--tools", "", "--setting-sources", ""]);
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let request = json!({"type": "control_request", "request_id": "plan",
+        "request": {"subtype": "get_usage", "skip_behaviors": true}});
+    writeln!(child.stdin.take()?, "{request}").ok(); // and closes it, so that Claude Code ends
+    let stdout = child.stdout.take()?;
+    let (send, answer) = channel();
+    std::thread::spawn(move || {
+        let lines = BufReader::new(stdout).lines().map_while(Result::ok);
+        send.send(lines.filter_map(|line| plan_in(&line)).next()).ok();
+    });
+    let plan = answer.recv_timeout(Duration::from_secs(30)).ok().flatten();
+    child.kill().ok();
+    child.wait().ok();
+    plan
+}
+
+fn plan_in(line: &str) -> Option<Plan> {
+    let line: Value = serde_json::from_str(line).ok()?;
+    let limits = &line["response"]["response"]["rate_limits"];
+    let limit = |name: &str| {
+        let limit = &limits[name];
+        let percent = limit["utilization_precise"].as_f64().or(limit["utilization"].as_f64())?;
+        Some(Limit { percent, resets: limit["resets_at"].as_str().and_then(seconds_of) })
+    };
+    let plan = Plan { at: usage::now(), five_hours: limit("five_hour"), week: limit("seven_day") };
+    (plan.five_hours.is_some() || plan.week.is_some()).then_some(plan)
 }
 
 /// Opens Claude Code in a window of its own, where the user signs in, in any way it offers
@@ -191,9 +232,10 @@ fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<E
             stderr.read_to_string(&mut text).ok();
             text
         });
-        let mut ended = false;
+        let (mut ended, mut meter) = (false, Meter::default());
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            for event in events_in(&line) {
+            let Ok(line) = serde_json::from_str(&line) else { continue };
+            for event in meter.hear(&line).map(Event::Used).into_iter().chain(events_in(&line)) {
                 ended |= matches!(event, Event::Done | Event::Failed(_));
                 if send.send(event).is_err() {
                     return; // stopped
@@ -210,8 +252,7 @@ fn start(program: &Path, this: &Path, question: &Question) -> Result<(Receiver<E
 }
 
 /// What a line of Claude Code's output says. Lines of other kinds are for other programs.
-fn events_in(line: &str) -> Vec<Event> {
-    let Ok(line) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+fn events_in(line: &Value) -> Vec<Event> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
     match (line["type"].as_str().unwrap_or_default(), line["subtype"].as_str().unwrap_or_default()) {
         ("system", "init") => {
@@ -255,7 +296,6 @@ mod tests {
     fn understands_the_output() {
         let failed = |text: &str| vec![Event::Failed(text.into())];
         for (line, events) in [
-            ("not json", vec![]),
             (r#"{"type":"system","subtype":"status"}"#, vec![]),
             (
                 r#"{"type":"system","subtype":"init","session_id":"a","mcp_servers":[{"status":"pending"}]}"#,
@@ -283,8 +323,20 @@ mod tests {
             ),
             (r#"{"type":"result","subtype":"error","is_error":true,"errors":["No session"]}"#, failed("No session")),
         ] {
-            assert_eq!(events_in(line), events, "{line}");
+            assert_eq!(events_in(&serde_json::from_str(line).unwrap()), events, "{line}");
         }
+    }
+
+    #[test]
+    fn understands_the_limits() {
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"plan","response":{
+            "rate_limits":{"five_hour":{"utilization":34,"utilization_precise":33.6,"resets_at":"1970-01-02T00:00:00Z"},
+            "seven_day":{"utilization":null,"resets_at":null}}}}}"#;
+        let plan = plan_in(line).unwrap();
+        assert_eq!(plan.five_hours, Some(Limit { percent: 33.6, resets: Some(86400) }));
+        assert_eq!(plan.week, None);
+        assert_eq!(plan_in(r#"{"type":"control_response","response":{"response":{"rate_limits":null}}}"#), None);
+        assert_eq!(plan_in(r#"{"type":"control_response","response":{"subtype":"error","error":"Unknown"}}"#), None);
     }
 
     #[cfg(unix)]
@@ -312,7 +364,7 @@ mod tests {
             events
         };
         let echo = r#"read -r line; case "$line$*" in *'Hi\nyou'*'--resume 7'*) echo '{"type":"result"}';; esac"#;
-        assert_eq!(run(echo), [Event::Done]);
+        assert_eq!(run(echo), [Event::Used(Used::default()), Event::Done]);
         let servers = std::fs::read_to_string(dir.path().join("work/servers.json")).unwrap();
         assert!(servers.contains(r#""args":["--mcp","/a tree"]"#), "{servers}");
         assert_eq!(run("echo 'bad option' >&2; exit 1"), [Event::Failed("Claude Code ended early: bad option".into())]);
@@ -345,6 +397,7 @@ mod tests {
         for event in &events {
             match event {
                 Event::Text(text) => print!("{text}"),
+                Event::Used(used) if used.totals.is_empty() => {}
                 other => println!("\n{other:?}"),
             }
         }

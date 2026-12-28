@@ -9,6 +9,7 @@ use crate::proposals::{self, Proposal, State};
 use crate::research::{self, Reader, with_living};
 use crate::settings::{self, Settings, local_dir};
 use crate::tree::display_name;
+use crate::usage::{self, Entry, Plan, Totals, Used};
 use crate::{browser, skills, web};
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
@@ -30,7 +31,7 @@ use std::sync::{Arc, LazyLock};
 
 /// What Claude can be asked with one click
 #[derive(Clone, Copy, PartialEq)]
-enum Task {
+pub enum Task {
     Tree,
     Check,
     Verify,
@@ -38,7 +39,7 @@ enum Task {
     Read,
 }
 
-const TASKS: [(Task, &str, &str); 5] = [
+pub const TASKS: [(Task, &str, &str); 5] = [
     (
         Task::Tree,
         "Verify and grow the tree",
@@ -105,6 +106,15 @@ struct Chat {
     items: Vec<Item>,
     /// Whom Claude has worked on by itself, so that the next run goes on from there
     done: Vec<String>,
+    /// What the conversation had cost after the last answer
+    spent: Totals,
+}
+
+/// The question that Claude is working on
+struct Asked {
+    tree: PathBuf,
+    question: usage::Question,
+    used: Used,
 }
 
 /// Claude works through the tree by itself, with a new conversation for each person: a long one costs more and more
@@ -155,6 +165,14 @@ pub struct Agent {
     asks_far: bool,
     run: Option<Run>,
     running: Option<Child>,
+    asked: Option<Asked>,
+    /// What was used for this tree, as it is in the file
+    pub usage: Vec<Entry>,
+    /// The latest of the user's plan, and when it was asked for
+    pub plan: Option<Plan>,
+    plan_asked: u64,
+    /// How many days the view of the usage shows
+    pub period: u64,
     /// Counts the questions, so that what a stopped one still says is not heard
     question: usize,
     input: Entity<TextareaState>,
@@ -195,6 +213,11 @@ impl Agent {
             asks_far: false,
             run: None,
             running: None,
+            asked: None,
+            usage: Vec::new(),
+            plan: None,
+            plan_asked: 0,
+            period: 7,
             question: 0,
             input,
             attached: Vec::new(),
@@ -213,6 +236,10 @@ impl Agent {
         let text = local_dir(tree).ok().and_then(|dir| fs::read_to_string(dir.join("chat.json")).ok());
         self.chat = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         self.shown = research::shown(tree);
+        self.usage = usage::read(tree);
+        let plans =
+            self.usage.iter().filter_map(|entry| if let Entry::Plan(plan) = entry { Some(*plan) } else { None });
+        self.plan = plans.chain(self.plan).max_by_key(|plan| plan.at); // the account is the same for every tree
         self.read_proposals(tree);
         self.scroll.scroll_to_bottom();
     }
@@ -245,6 +272,33 @@ impl Agent {
             child.kill().ok();
             child.wait().ok();
         }
+        if let Some(Asked { tree, mut question, mut used }) = self.asked.take() {
+            used.settle(&self.chat.spent);
+            if !used.totals.is_empty() {
+                self.chat.spent = used.totals;
+            }
+            question.seconds = usage::now() - question.at;
+            question.parts = used.parts;
+            if !question.parts.is_empty() {
+                let entry = Entry::Question(question);
+                usage::add(&tree, &entry);
+                self.usage.push(entry);
+            }
+        }
+    }
+
+    /// Counts from now on what a question uses
+    pub fn begin(&mut self, tree: &Path, task: &str, shown: &str) {
+        let name = shown.lines().next().unwrap_or_default().to_string();
+        let question = usage::Question { at: usage::now(), task: task.into(), name, ..Default::default() };
+        self.asked = Some(Asked { tree: tree.into(), question, used: Used::default() });
+    }
+
+    /// The question that is being answered, as far as it is
+    pub fn current(&self) -> Option<usage::Question> {
+        let asked = self.asked.as_ref()?;
+        let seconds = usage::now() - asked.question.at;
+        Some(usage::Question { seconds, parts: asked.used.parts.clone(), ..asked.question.clone() })
     }
 
     fn add(&mut self, by: By, text: &str) {
@@ -259,7 +313,7 @@ impl Agent {
 }
 
 /// What the chat says about a tool that Claude used
-fn doing(tool: &str, times: usize) -> String {
+pub fn doing(tool: &str, times: usize) -> String {
     let (one, many) = match tool {
         "find_people" => ("Searched for people", "Searched for people"),
         "read_person" => ("Read about one person", "Read about people"),
@@ -303,6 +357,27 @@ impl App {
         .detach();
     }
 
+    /// Looks up how much of the user's plan is used, unless that was done in the last seconds
+    pub fn read_plan(&mut self, seconds: u64, cx: &mut Context<Self>) {
+        let (tree, now) = (self.dir(), usage::now());
+        let Some(dir) = local_dir(&tree).ok().filter(|_| now >= self.agent.plan_asked + seconds) else { return };
+        self.agent.plan_asked = now;
+        let plan = cx.background_spawn(async move { claude::plan(&dir.join("claude")) });
+        cx.spawn(async move |app, cx| {
+            let Some(plan) = plan.await else { return };
+            app.update(cx, |app, cx| {
+                app.agent.plan = Some(plan);
+                usage::add(&tree, &Entry::Plan(plan));
+                if tree == app.dir() {
+                    app.agent.usage.push(Entry::Plan(plan));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.agent.input.read(cx).value().trim().to_string();
         if self.agent.running.is_some() || self.agent.copying {
@@ -312,7 +387,7 @@ impl App {
             self.send_attached(text, window, cx);
         } else if !text.is_empty() {
             self.agent.input.update(cx, |input, cx| input.set_value("", window, cx));
-            self.ask(&text, &text, cx);
+            self.ask(&text, "chat", &text, cx);
         }
     }
 
@@ -346,7 +421,7 @@ impl App {
                     app.ask_with(&format!("Read {labels}"), "read", &format!("The documents:\n{list}"), cx);
                 } else {
                     let whole = format!("{text}\n\nThe user attached, for `open_document`:\n{list}");
-                    app.ask(&format!("{text}\n\nAttached: {labels}"), &whole, cx);
+                    app.ask(&format!("{text}\n\nAttached: {labels}"), "chat", &whole, cx);
                 }
             });
             done.ok(); // the window was closed
@@ -550,11 +625,11 @@ impl App {
         if let Ok(reader) = Reader::open(&self.dir(), self.agent.chat.living) {
             text += &format!("\n\nThe tree: {}", reader.overview());
         }
-        self.ask(name, &text, cx);
+        self.ask(name, task, &text, cx);
     }
 
     /// Sends a text to Claude and shows it, or the name of the task it stands for
-    fn ask(&mut self, shown: &str, text: &str, cx: &mut Context<Self>) {
+    fn ask(&mut self, shown: &str, task: &str, text: &str, cx: &mut Context<Self>) {
         let tree = self.dir();
         self.agent.stop();
         self.agent.add(By::User, shown);
@@ -575,6 +650,8 @@ impl App {
         match started {
             Ok((events, child)) => {
                 self.agent.running = Some(child);
+                self.agent.begin(&tree, task, shown);
+                self.read_plan(60, cx);
                 let question = self.agent.question;
                 cx.spawn(async move |app, cx| {
                     let mut events = events;
@@ -613,10 +690,21 @@ impl App {
         }
     }
 
-    fn hear(&mut self, event: Event, cx: &mut Context<Self>) {
+    pub fn hear(&mut self, event: Event, cx: &mut Context<Self>) {
         let tree = self.dir();
         match event {
-            Event::Session(id) => self.agent.chat.session = Some(id),
+            Event::Session(id) => {
+                if self.agent.chat.session.as_ref() != Some(&id) {
+                    self.agent.chat.spent.clear();
+                }
+                self.agent.chat.session = Some(id);
+            }
+            Event::Used(used) => {
+                if let Some(asked) = &mut self.agent.asked {
+                    asked.used = used;
+                }
+                self.read_plan(120, cx);
+            }
             Event::Text(text) => self.agent.add(By::Claude, &text),
             Event::Tool(tool) => {
                 self.agent.add(By::Tool, &tool);
@@ -628,7 +716,11 @@ impl App {
                 }
             }
             Event::Done => {
+                if let Some(asked) = &mut self.agent.asked {
+                    asked.question.finished = true;
+                }
                 self.agent.stop();
+                self.read_plan(0, cx);
                 if let Err(e) = self.go_on(cx) {
                     self.agent.add(By::Error, &e);
                     self.agent.run = None;
@@ -636,6 +728,7 @@ impl App {
             }
             Event::Failed(text) => {
                 self.agent.stop();
+                self.read_plan(0, cx);
                 self.agent.add(By::Error, &text);
                 self.agent.read_proposals(&tree);
                 self.break_run(cx);
@@ -651,6 +744,7 @@ impl App {
 
     fn stop_claude(&mut self, cx: &mut Context<Self>) {
         self.agent.stop();
+        self.read_plan(0, cx);
         self.break_run(cx);
         self.agent.keep(&self.dir());
         cx.notify();
@@ -951,7 +1045,8 @@ impl App {
             });
         }
         if self.agent.running.is_some() {
-            let working = div().h_flex().gap_2().text_color(muted).child(Spinner::new().small()).child("Working…");
+            let working = format!("Working… {}", self.agent.used_text());
+            let working = div().h_flex().gap_2().text_color(muted).child(Spinner::new().small()).child(working);
             items.push(working.into_any_element());
         }
         items

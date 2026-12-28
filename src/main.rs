@@ -27,8 +27,10 @@ mod research;
 mod settings;
 mod skills;
 mod sources;
+mod stats;
 mod theme;
 mod tree;
+mod usage;
 mod web;
 
 use gpui_kit::assets::{self, icon_assets};
@@ -36,9 +38,9 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::{AppContext, AssetSource, Bounds, SharedString, WindowBounds, WindowOptions, px, size};
 use std::borrow::Cow;
 
-icon_assets!(MoreIcons, [BadgeCheck]);
+icon_assets!(MoreIcons, [BadgeCheck, ChartNoAxesColumn]);
 
-/// The icons of the controls, and one that they lack
+/// The icons of the controls, and those that they lack
 struct Assets;
 
 impl AssetSource for Assets {

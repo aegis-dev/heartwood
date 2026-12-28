@@ -30,7 +30,7 @@ impl App {
         self.sources().iter().find(|s| Some(&s.id) == self.source.as_ref())
     }
 
-    fn resources(&self) -> &[Resource] {
+    pub fn resources(&self) -> &[Resource] {
         self.project.as_ref().map_or(&[], |p| &p.resources)
     }
 

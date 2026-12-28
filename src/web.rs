@@ -65,13 +65,17 @@ fn site(url: &Url) -> Option<String> {
 }
 
 /// Is a site another one, or a part of it?
-fn within(site: &str, whole: &str) -> bool {
+pub fn within(site: &str, whole: &str) -> bool {
     site == whole || site.strip_suffix(whole).is_some_and(|rest| rest.ends_with('.'))
 }
 
+/// The site of an address, without "www."
+pub fn site_of(url: &str) -> Option<String> {
+    Url::parse(url).ok().and_then(|url| site(&url))
+}
+
 pub fn by_hand(url: &str) -> bool {
-    let site = Url::parse(url).ok().and_then(|url| self::site(&url));
-    site.is_some_and(|site| BY_HAND.iter().any(|whole| within(&site, whole)))
+    site_of(url).is_some_and(|site| BY_HAND.iter().any(|whole| within(&site, whole)))
 }
 
 /// May Claude open this address? Without a tree there is no list of resources, and every public site is open whose
@@ -82,7 +86,7 @@ fn allowed(resources: Option<&[Resource]>, url: &Url) -> Result<(), String> {
     }
     let site = site(url).ok_or("This address has no site.")?;
     let covers = |r: &&Resource| {
-        let own = r.url.as_ref().and_then(|own| Url::parse(own).ok()).and_then(|own| self::site(&own));
+        let own = r.url.as_deref().and_then(site_of);
         own.is_some_and(|own| within(&site, &own))
     };
     let login = match resources {

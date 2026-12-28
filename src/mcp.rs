@@ -89,7 +89,8 @@ impl Server {
 
 /// For a site where the user is signed in
 const BROWSER: &str = "\
-This site needs the user's sign-in, so open it in their browser with the claude-in-chrome tools, in a new tab.
+This site needs the user's sign-in, so open it in their browser with the claude-in-chrome tools.
+- Begin with `tabs_context_mcp` and `createIfEmpty`: use the empty tab it gives you, and close it at the end.
 - Stay on this site. Search, open and read only: never write to anyone, order, pay, or change anything in the account.
 - Go slowly, a page every few seconds.
 - If the browser does not answer, or nobody is signed in, do not try to sign in. Ask the user to open the browser, sign
