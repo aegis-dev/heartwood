@@ -266,7 +266,7 @@ fn tools() -> Value {
                 "add_parents": ids, "add_partners": ids, "add_children": ids,
                 "evidence": evidence,
                 "findings": findings,
-                "verify": {"type": "boolean", "description": "Also give the verified badge. Needs evidence with a source"},
+                "verify": {"type": "boolean", "description": "Also give the verified badge, or keep it. Needs evidence with a source. Required if the person is verified and a name, a birth or death date or a parent changes"},
                 "confidence": {"type": "string", "enum": ["certain", "likely", "unsure"]},
                 "reason": {"type": "string", "description": "Why, in one or two sentences for the user"},
             })
@@ -745,7 +745,7 @@ fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal,
     if !["certain", "likely", "unsure"].contains(&confidence) || clean(text(input, "reason")).is_empty() {
         return Err("Give a reason and a confidence: certain, likely or unsure.".into());
     }
-    Ok(Proposal {
+    let proposal = Proposal {
         person: person.map(|p| p.id.clone()).unwrap_or_default(),
         facts,
         parents,
@@ -757,7 +757,17 @@ fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal,
         confidence: confidence.into(),
         reason: clean(text(input, "reason")),
         ..Default::default()
-    })
+    };
+    let own = |p: &project::Person| p.id == proposal.person;
+    if input["verify"].as_bool().is_none() && proposal.unverifies(&reader.project.people).any(own) {
+        return Err(
+            "This person is verified, and the change takes the badge away. Check whether the evidence, old and \
+                    new, supports the name, the dates and the parents as they would be. If so, set `verify` to true to \
+                    keep the badge. If not, set it to false and say in the reason what is missing."
+                .into(),
+        );
+    }
+    Ok(proposal)
 }
 
 /// Notes are new files in a folder of their own, so nothing of the user's is touched
@@ -972,6 +982,25 @@ mod tests {
             call(&server, "list_proposals", json!({})).0.contains("Thomas Oakley (1921), born: 3 FEB 1921: waiting")
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // someone who is verified: whether the badge stays has to be said
+        let edith = dir.path().join("people/Edith Marsh.md");
+        let source = &project::open(dir.path()).unwrap().sources[0].id;
+        let note = format!("## Evidence\n\n- [[{source}]]");
+        project::save(&edith, &vec![("verified", Some("2026-12-28".into()))], Some(&note)).unwrap();
+        let change = |facts: Value, more: Value| {
+            let mut input = json!({"person": "Edith Marsh", "facts": facts, "reason": "x", "confidence": "likely"});
+            input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            proposal(&Reader::open(dir.path(), false).unwrap(), &input, false)
+        };
+        assert!(change(json!({"born": "1926"}), json!({})).unwrap_err().contains("is verified"));
+        assert!(change(json!({"birthplace": "Hull"}), json!({})).is_ok());
+        let people = project::open(dir.path()).unwrap().people;
+        for (verify, lost) in [(true, 0), (false, 1)] {
+            let change = change(json!({"born": "1926"}), json!({"verify": verify})).unwrap();
+            assert_eq!(change.unverifies(&people).count(), lost);
+        }
+        let parent = Proposal { children: vec!["Edith Marsh".into()], ..Default::default() };
+        assert_eq!(parent.unverifies(&people).count(), 1);
         // the new person of an earlier proposal
         let new = |name: &str, partner: &str| {
             let facts = json!({"name": name});

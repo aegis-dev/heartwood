@@ -143,8 +143,18 @@ impl App {
         let bare = !decided && p.evidence.is_empty() && !p.facts.is_empty();
         let verify = p.verify.then(|| {
             let icon = Icon::new(IconName::BadgeCheck).text_color(cx.theme().primary);
-            div().h_flex().gap_1().child(icon).child("Adds the verified badge")
+            let has = !decided && place.is_some_and(|i| self.people()[i].verified);
+            let text = if has { "Keeps the verified badge" } else { "Adds the verified badge" };
+            div().h_flex().gap_1().child(icon).child(text)
         });
+        let losing = p.unverifies(self.people()).filter(|_| !decided).map(|person| {
+            let whose = if person.id == p.person { String::new() } else { format!(" of {}", display_name(person)) };
+            let text = div().flex_1().min_w_0().child(format!("Removes the verified badge{whose}"));
+            let icon = Icon::new(IconName::TriangleAlert).flex_none();
+            let line = div().id(id(&format!("unverifies {}", person.id))).test_support().h_flex().gap_1();
+            line.text_color(cx.theme().warning).child(icon).child(text)
+        });
+        let losing: Vec<_> = losing.collect();
         let buttons = match p.state {
             State::Waiting => {
                 let accept = Button::new(id("accept")).primary().small().label("Accept");
@@ -174,6 +184,7 @@ impl App {
             .child(div().h_flex().justify_between().gap_2().child(title.min_w_0()).child(small(state, cx).flex_none()))
             .children(rows)
             .children(verify)
+            .children(losing)
             .when(!decided, |card| card.child(div().text_color(muted).child(reason)))
             .children(evidence)
             .when(bare, |card| card.child(div().text_color(cx.theme().warning).child("No source is given for this.")))
@@ -230,6 +241,16 @@ mod tests {
                 .read_with(&test.cx, |app, _| app.people().iter().any(|p| p.id == "Thomas Oakley (1921)" && p.verified))
         };
         assert!(verified(&mut test));
+        test.act(|window, _| assert!(window.try_find("unverifies Thomas Oakley (1921) 2").is_none(), "keeps it"));
+        let died = Fact { key: "died".into(), old: String::new(), new: "1999".into() };
+        proposals::add(tree, &Proposal { facts: vec![died], evidence: vec![], verify: false, ..proposal }).unwrap();
+        test.act(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.agent.read_proposals(tree);
+                cx.notify();
+            })
+        });
+        test.act(|window, _| window.find("unverifies Thomas Oakley (1921) 3"));
         assert!(fs::read_to_string(&path).unwrap().contains("born: 3 FEB 1921\n"));
         test.act(|window, cx| window.click("accept 2", cx)); // out of date by now
         test.act(|window, cx| window.click("reject 2", cx));

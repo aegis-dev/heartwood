@@ -678,6 +678,9 @@ pub fn write(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
         .map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
+/// What the badge vouches for, beside the parents: a change takes it away
+pub const CHECKED: [&str; 3] = ["name", "born", "died"];
+
 /// Properties with their new values, None to remove one
 pub type Changes = Vec<(&'static str, Option<String>)>;
 
@@ -685,7 +688,7 @@ pub type Changes = Vec<(&'static str, Option<String>)>;
 pub fn save(path: &Path, changes: &Changes, body: Option<&str>) -> Result<(), String> {
     let mut changes = changes.clone();
     let has = |keys: &[&str]| changes.iter().any(|(key, _)| keys.contains(key));
-    if has(&["name", "born", "died"]) && !has(&["verified"]) {
+    if has(&CHECKED) && !has(&["verified"]) {
         changes.push(("verified", None)); // what was checked is not what the file says any more
     }
     let keys: Vec<&str> = changes.iter().map(|(key, _)| *key).collect();

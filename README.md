@@ -73,7 +73,7 @@ Click someone to open them in the panel on the right.
 
 Someone whose facts were checked can be marked as verified and gets a badge in the tree. That needs evidence in the
 file: a heading `## Evidence` and below it at least one link to a source. When a name, a birth or death date or a parent
-changes, the badge goes away.
+changes, the badge goes away. A proposal of Claude's says so before you accept it.
 
 ## Work with Claude
 

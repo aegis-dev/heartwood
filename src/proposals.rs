@@ -75,6 +75,15 @@ pub struct Fact {
     pub new: String,
 }
 
+impl Proposal {
+    /// Who loses the verified badge if this is accepted
+    pub fn unverifies<'a>(&self, people: &'a [project::Person]) -> impl Iterator<Item = &'a project::Person> {
+        let checked = |fact: &Fact| project::CHECKED.contains(&fact.key.as_str());
+        let own = !self.verify && (self.facts.iter().any(checked) || !self.parents.is_empty());
+        people.iter().filter(move |p| p.verified && (own && p.id == self.person || self.children.contains(&p.id)))
+    }
+}
+
 /// What shows that a fact is right, or a finding with where it is from
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
