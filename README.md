@@ -16,8 +16,8 @@ installer. The programs are not signed yet, so Windows and macOS warn the first 
   your PC, click "More info", then "Run anyway".
 - **macOS 12 or later** (`macos.zip`): move Heartwood to Applications and open it. macOS refuses. Then open System
   Settings, "Privacy & Security", and click "Open Anyway" near the bottom.
-- **Linux** (`linux-x64.tar.gz`): run `heartwood`. It needs glibc 2.35, as in Ubuntu 22.04 or Debian 12, and a Vulkan
-  driver.
+- **Linux** (`linux-x64.tar.gz`): run `heartwood`. It needs glibc 2.35, as in Ubuntu 22.04 or Debian 12,
+  `libxkbcommon-x11-0` and a Vulkan driver.
 
 The last folder and what you choose in Preferences are kept in `heartwood/settings.json` in the user's configuration
 folder (`%APPDATA%` on Windows, `~/.config` elsewhere).
