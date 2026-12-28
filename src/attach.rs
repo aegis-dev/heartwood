@@ -93,7 +93,7 @@ fn ending(path: &Path) -> String {
     path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-fn readable(path: &Path) -> bool {
+pub fn readable(path: &Path) -> bool {
     let ending = ending(path);
     [&["pdf", "djvu", "djv"], &IMAGE_TYPES[..], &TEXTS].concat().contains(&&*ending)
 }

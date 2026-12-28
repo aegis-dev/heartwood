@@ -88,6 +88,28 @@ on the computer, signed in with your own Claude account. Heartwood starts it and
 Heartwood can also work inside the Claude desktop app: Preferences, "Claude", saves an extension to install there. Claude
 then proposes changes from there, and you decide about them in Heartwood.
 
+### For a tree that is not in Heartwood
+
+Your tree can stay where it is, in another program or on a website, and Claude still works with Heartwood's method and
+tools. No project is needed. Preferences, "Claude", saves a second extension for the Claude desktop app, "Heartwood
+research tools", and copies the setup for other programs that run MCP servers on the computer. For Claude Code:
+
+```sh
+claude mcp add heartwood-research -- path/to/heartwood --mcp --documents=path/to/folder
+```
+
+- The folder is for scans, books, saved web pages and exported trees. Claude can read what is in it and nothing else on
+  the computer, and changes nothing there.
+- Export the tree as GEDCOM (`.ged` or `.gdz`) into that folder, and Claude can search it, check it for mistakes and see
+  whom to verify next. People who may be alive are hidden in it, unless you switch that off in the extension or add
+  `--living`. In other files of the folder nothing is hidden.
+- Claude tells you what to change, with the evidence, and you enter it into your tree.
+- There is no list of resources, so Claude can open any public website that its `robots.txt` leaves open to programs and
+  AI. Sites whose terms forbid programs stay for you to open. Your Claude program asks you before it uses a tool, as you
+  have set it there.
+- What was fetched, and a converted copy of an exported tree, stay on the computer. Preferences, "Storage", clears them
+  under "Without a project".
+
 Someone whose facts were checked can be marked as verified and gets a badge in the tree. That needs evidence in the
 file: a heading `## Evidence` and below it at least one link to a source. When a name, a birth or death date or a parent
 changes, the badge goes away.

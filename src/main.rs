@@ -51,16 +51,25 @@ impl AssetSource for Assets {
 }
 
 /// The folder to open can be given on the command line. Otherwise it is the last one. With `--mcp` there is no
-/// window: Claude starts the program like that to work with the tree.
+/// window: Claude starts the program like that to work with the tree, or with one that is not in Heartwood.
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
     let first = arguments.next();
     if first.as_ref().is_some_and(|first| first == "--mcp") {
-        let tree = arguments.next().unwrap_or_default().into();
-        let options: Vec<_> = arguments.collect();
+        let mut options: Vec<_> = arguments.collect();
+        // without a folder, Claude works on a tree that is kept elsewhere
+        let tree = options.first().is_some_and(|first| !first.to_string_lossy().starts_with("--"));
+        let tree = tree.then(|| options.remove(0).into());
         let has = |name: &str| options.iter().any(|option| option == name);
         // the extension writes what was chosen behind an equals sign
-        return mcp::serve(tree, has("--living") || has("--living=true"), has("--guide"), has("--browser"));
+        let living = has("--living") || has("--living=true");
+        let Some(tree) = tree else {
+            let folder = options.iter().find_map(|option| option.to_str()?.strip_prefix("--documents="));
+            // a setting that was left empty comes as its name
+            let folder = folder.filter(|folder| !folder.is_empty() && !folder.starts_with("${"));
+            return mcp::serve_elsewhere(folder.map(Into::into), living);
+        };
+        return mcp::serve(tree, living, has("--guide"), has("--browser"));
     }
     let folder = first.and_then(|dir| std::path::absolute(dir).ok());
     gpui_kit::application().with_assets(Assets).run(move |cx| {

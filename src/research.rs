@@ -116,8 +116,8 @@ pub fn with_living(text: &str, people: &[Person]) -> String {
 }
 
 /// The same in every run (FNV-1a)
-pub fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf29ce484222325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3))
+pub fn hash(text: impl AsRef<[u8]>) -> u64 {
+    text.as_ref().iter().fold(0xcbf29ce484222325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3))
 }
 
 static LIVING_LINK: LazyLock<Regex> =

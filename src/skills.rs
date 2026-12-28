@@ -1,6 +1,8 @@
 //! What Claude is told: the rules for all work, how to go about each task, and guides that it opens when it needs them.
 
-pub const RULES: &str = include_str!("skills/rules.md");
+pub const RULES: &str = concat!(include_str!("skills/rules.md"), include_str!("skills/project.md"));
+/// The same for a tree that is not in Heartwood
+pub const ELSEWHERE: &str = concat!(include_str!("skills/rules.md"), include_str!("skills/elsewhere.md"));
 
 /// For Claude Code, which can give a search to a cheaper model: how to do that, and what that one is told
 pub const SEARCH: &str = include_str!("skills/search.md");

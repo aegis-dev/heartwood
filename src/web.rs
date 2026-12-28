@@ -74,8 +74,9 @@ pub fn by_hand(url: &str) -> bool {
     site.is_some_and(|site| BY_HAND.iter().any(|whole| within(&site, whole)))
 }
 
-/// May Claude open this address?
-fn allowed(resources: &[Resource], url: &Url) -> Result<(), String> {
+/// May Claude open this address? Without a tree there is no list of resources, and every public site is open whose
+/// terms and robots.txt do not forbid it.
+fn allowed(resources: Option<&[Resource]>, url: &Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         return Err("Only plain web addresses can be opened.".into());
     }
@@ -84,10 +85,13 @@ fn allowed(resources: &[Resource], url: &Url) -> Result<(), String> {
         let own = r.url.as_ref().and_then(|own| Url::parse(own).ok()).and_then(|own| self::site(&own));
         own.is_some_and(|own| within(&site, &own))
     };
-    let resource = resources.iter().find(covers).ok_or_else(|| {
-        format!("{site} is not among the user's resources. If it is needed, propose it with suggest_resource.")
-    })?;
-    if resource.login || by_hand(url.as_str()) {
+    let login = match resources {
+        None => false,
+        Some(resources) => resources.iter().find(covers).map(|resource| resource.login).ok_or_else(|| {
+            format!("{site} is not among the user's resources. If it is needed, propose it with suggest_resource.")
+        })?,
+    };
+    if login || by_hand(url.as_str()) {
         return Err(format!(
             "{site} can only be used by the user, who signs in there or has agreed to its terms. Say exactly what to \
              look for, and ask the user to download it and attach the files or their folder."
@@ -106,7 +110,7 @@ pub fn for_browser(tree: &Path, resources: &[Resource], url: &str) -> Result<boo
     let url = address(url)?;
     let open: Vec<Resource> = resources.iter().filter(|r| signs_in(r)).cloned().collect();
     let open: Vec<Resource> = open.into_iter().map(|r| Resource { login: false, ..r }).collect();
-    if allowed(resources, &url).is_ok() || allowed(&open, &url).is_err() {
+    if allowed(Some(resources), &url).is_ok() || allowed(Some(&open), &url).is_err() {
         return Ok(false);
     }
     public(&url)?;
@@ -203,7 +207,7 @@ fn request(url: &Url) -> Result<Answer, String> {
 }
 
 /// Opens a page, or takes it from what was fetched before
-pub fn open(tree: &Path, resources: &[Resource], url: &str, again: bool) -> Result<Page, String> {
+pub fn open(tree: &Path, resources: Option<&[Resource]>, url: &str, again: bool) -> Result<Page, String> {
     let first = address(url)?;
     allowed(resources, &first)?;
     if !again && let Some(page) = kept(tree, url) {
@@ -747,7 +751,7 @@ pub mod tests {
             ("/away", "302 Found\r\nLocation: http://example.org/\r\n".into(), vec![]),
         ]);
         let resources = [resource(&site)];
-        let open = |path: &str| open(dir.path(), &resources, &format!("{site}{path}"), false);
+        let open = |path: &str| open(dir.path(), Some(&resources), &format!("{site}{path}"), false);
         for _ in 0..2 {
             let page = open("/").unwrap();
             let [Shown::Text(text)] = &show(&page, 1).unwrap()[..] else { panic!() };
@@ -759,7 +763,9 @@ pub mod tests {
         assert!(open("/private/1").unwrap_err().contains("asks programs"));
         assert!(open("/none").unwrap_err().contains("404"));
         assert!(open("/large").unwrap_err().contains("larger than"));
-        assert!(self::open(dir.path(), &resources, "http://example.org/", false).unwrap_err().contains("not among"));
+        assert!(
+            self::open(dir.path(), Some(&resources), "http://example.org/", false).unwrap_err().contains("not among")
+        );
 
         clear(&local_dir(dir.path()).unwrap()).unwrap();
         assert!(kept(dir.path(), &site).is_none());
@@ -767,7 +773,7 @@ pub mod tests {
 
     #[test]
     fn which_sites() {
-        let allowed = |own: &str, url: &str| allowed(&[resource(own)], &address(url).unwrap()).is_ok();
+        let allowed = |own: &str, url: &str| allowed(Some(&[resource(own)]), &address(url).unwrap()).is_ok();
         assert!(allowed("https://www.example.org/a", "https://example.org/b"));
         assert!(allowed("https://example.org", "https://scans.example.org/b"));
         assert!(!allowed("https://example.org", "https://badexample.org/"));
@@ -776,7 +782,11 @@ pub mod tests {
         assert!(!allowed("https://example.org", "file:///etc/passwd"));
         assert!(!allowed("https://www.familysearch.org", "https://www.familysearch.org/ark"));
         let login = Resource { login: true, ..resource("https://example.org") };
-        assert!(self::allowed(&[login], &address("https://example.org/").unwrap()).is_err());
+        assert!(self::allowed(Some(&[login]), &address("https://example.org/").unwrap()).is_err());
+        let anywhere = |url: &str| self::allowed(None, &address(url).unwrap()).is_ok();
+        assert!(
+            anywhere("https://example.org/") && !anywhere("https://www.geni.com/") && !anywhere("file:///etc/passwd")
+        );
         let login = |url| Resource { login: true, ..resource(url) };
         assert!(signs_in(&login("https://example.org")) && !signs_in(&login("https://www.geni.com")));
         assert!(!signs_in(&resource("https://example.org")));

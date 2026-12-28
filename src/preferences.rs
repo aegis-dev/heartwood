@@ -1,8 +1,9 @@
 //! The Preferences popup. Everything that can be set belongs here, and takes effect at once.
 
+use crate::extension::{self, For};
 use crate::settings::{self, Mode, Settings};
 use crate::theme::{self, THEMES};
-use crate::{extension, web};
+use crate::web;
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::checkbox::Checkbox;
@@ -11,8 +12,9 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme, Icon, IndexPath, Selectable, StyledExt, ThemeConfig, ThemeMode, WindowExt};
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, assets, div, prelude::FluentBuilder, px,
+    AppContext, ClipboardItem, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    PathPromptOptions, Render, Rgba, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    assets, div, prelude::FluentBuilder, px,
 };
 use std::path::PathBuf;
 
@@ -233,24 +235,22 @@ impl Preferences {
             settings::change(cx, |settings| settings.browser = Some(checked));
             cx.notify();
         }));
-        let save = Button::new("save-extension").label("Save the extension…");
-        let save = save.on_click(cx.listener(|_, _, window, cx| {
-            let tree = cx.global::<Settings>().folder.clone();
-            #[allow(deprecated)] // it is right again since Rust 1.85
-            let home = std::env::home_dir().unwrap_or_default();
-            let answer = cx.prompt_for_new_path(&home, Some(extension::FILE));
-            cx.spawn_in(window, async move |_, cx| {
-                let Ok(Ok(Some(path))) = answer.await else { return };
-                let file = path.clone();
-                let saved = cx.background_spawn(async move { extension::save(&file, tree.as_deref()) }).await;
-                cx.update(|window, cx| match saved {
-                    Ok(()) => cx.reveal_path(&path),
-                    Err(e) => window.push_notification(Notification::error(e), cx),
-                })
-                .ok();
-            })
-            .detach();
-        }));
+        let save = |name: &'static str, whose: fn(Option<PathBuf>) -> For, cx: &mut Context<Self>| {
+            let save = Button::new(name).label("Save the extension…");
+            save.on_click(cx.listener(move |_, _, window, cx| {
+                save_extension(whose(cx.global::<Settings>().folder.clone()), window, cx);
+            }))
+        };
+        let inside = save("save-extension", For::Heartwood, cx);
+        let elsewhere = save("save-research-tools", |_| For::Elsewhere, cx);
+        let third = "Your tree is in another program or on a website? Claude can still work with Heartwood's method, its \
+                     reader for old handwriting, books and archives, and its check of a tree that you export as GEDCOM. No \
+                     project is needed. Choose a folder for scans and exports when you install it.";
+        let fourth = "Other programs that support MCP servers on this computer can use the same tools. Choose the folder, \
+                      and paste the copied setup into their settings.";
+        let copy = Button::new("copy-setup").label("Copy the setup…");
+        let copy = copy.on_click(cx.listener(|_, _, window, cx| copy_setup(window, cx)));
+        let heading = |text: &'static str| div().pt_2().font_weight(FontWeight::BOLD).child(text);
         div()
             .v_flex()
             .items_start()
@@ -258,9 +258,14 @@ impl Preferences {
             .child(div().text_color(muted).child(first))
             .child(browser)
             .child(div().text_color(muted).child(own))
-            .child(div().pt_2().font_weight(FontWeight::BOLD).child("In the Claude desktop app"))
+            .child(heading("In the Claude desktop app"))
             .child(div().text_color(muted).child(second))
-            .child(save)
+            .child(inside)
+            .child(heading("For a tree that is not in Heartwood"))
+            .child(div().text_color(muted).child(third))
+            .child(elsewhere)
+            .child(div().text_color(muted).child(fourth))
+            .child(copy)
     }
 
     fn storage(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -305,6 +310,43 @@ impl Preferences {
         let none = rows.is_empty().then_some("Nothing is stored now.");
         div().v_flex().gap_3().child(about).children(none).children(rows).children(all)
     }
+}
+
+fn save_extension(whose: For, window: &mut Window, cx: &mut Context<Preferences>) {
+    #[allow(deprecated)] // it is right again since Rust 1.85
+    let home = std::env::home_dir().unwrap_or_default();
+    let answer = cx.prompt_for_new_path(&home, Some(whose.file()));
+    cx.spawn_in(window, async move |_, cx| {
+        let Ok(Ok(Some(path))) = answer.await else { return };
+        let file = path.clone();
+        let saved = cx.background_spawn(async move { extension::save(&file, &whose) }).await;
+        cx.update(|window, cx| match saved {
+            Ok(()) => cx.reveal_path(&path),
+            Err(e) => window.push_notification(Notification::error(e), cx),
+        })
+        .ok();
+    })
+    .detach();
+}
+
+/// Asks for the folder of documents first, because the setup names it
+fn copy_setup(window: &mut Window, cx: &mut Context<Preferences>) {
+    let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
+    let answer = cx.prompt_for_paths(options);
+    cx.spawn_in(window, async move |_, cx| {
+        let Ok(Ok(Some(folder))) = answer.await else { return };
+        let Some(folder) = folder.first() else { return };
+        let setup = extension::setup(folder);
+        cx.update(|window, cx| match setup {
+            Ok(setup) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(setup));
+                window.push_notification(Notification::success("The setup is copied."), cx);
+            }
+            Err(e) => window.push_notification(Notification::error(e), cx),
+        })
+        .ok();
+    })
+    .detach();
 }
 
 /// What can be set on the left, and the control for it on the right

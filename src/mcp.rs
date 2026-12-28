@@ -2,10 +2,10 @@
 //! `--mcp folder` and they exchange lines of JSON. It reads the tree and proposes changes, and writes no file of it.
 
 use crate::proposals::{self, Evidence, FACTS, Fact, NewResource, Proposal, State};
-use crate::research::Reader;
+use crate::research::{Reader, hash};
 use crate::skills::{self, About};
 use crate::web::{self, Shown, Zoom};
-use crate::{gedcom::clean, project};
+use crate::{attach, gedcom::clean, import, project, settings};
 use base64::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -21,18 +21,68 @@ pub struct Server {
     guide: bool,
     /// May Claude use the user's browser?
     browser: bool,
+    /// For a tree that is not in Heartwood. `tree` is an empty folder then.
+    elsewhere: Option<Elsewhere>,
+}
+
+struct Elsewhere {
+    /// Where the user puts documents and exported trees
+    documents: Option<PathBuf>,
 }
 
 /// Answers until Claude closes the connection
 pub fn serve(tree: PathBuf, living: bool, guide: bool, browser: bool) {
-    let server = Server { tree, living, guide, browser };
-    let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { return };
-        if let Some(answer) = server.answer(&line)
-            && writeln!(out, "{answer}").and_then(|()| out.flush()).is_err()
-        {
-            return;
+    Server { tree, living, guide, browser, elsewhere: None }.run();
+}
+
+/// The same without a tree in Heartwood
+pub fn serve_elsewhere(documents: Option<PathBuf>, living: bool) {
+    match settings::no_tree() {
+        Ok(tree) => {
+            let elsewhere = Some(Elsewhere { documents });
+            Server { tree, living, guide: true, browser: false, elsewhere }.run()
+        }
+        Err(e) => eprintln!("{e}"),
+    }
+}
+
+/// These need a tree in Heartwood
+const ONLY_IN_HEARTWOOD: [&str; 6] =
+    ["list_resources", "suggest_resource", "list_proposals", "propose", "read_notes", "write_note"];
+/// These read a tree, which can also be a GEDCOM file
+const READ_TREE: [&str; 6] = ["find_people", "read_person", "check_tree", "next_people", "list_sources", "read_source"];
+/// What is said differently without a tree
+const ELSEWHERE: [(&str, &str); 3] = [
+    (
+        "open_page",
+        "Open a web page, a picture or a scanned book (PDF, DjVu or an IIIF manifest) on a public site that allows it. \
+         Pages are kept, so opening one again costs nothing.",
+    ),
+    (
+        "list_documents",
+        "The files in the folder that the user chose for documents and exported trees. With words, only those that have \
+         all of them in their path.",
+    ),
+    (
+        "open_document",
+        "Open a file from the user's folder of documents: a picture, a scanned PDF or DjVu book, a saved web page or a \
+         text. A tree (.ged, .gdz) is read with the tools that take a `tree`.",
+    ),
+];
+/// How many files are looked at in the folder of documents, and how many are listed at once
+const MOST_FILES: usize = 10_000;
+const LISTED: usize = 300;
+
+impl Server {
+    fn run(&self) {
+        let mut out = std::io::stdout().lock();
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { return };
+            if let Some(answer) = self.answer(&line)
+                && writeln!(out, "{answer}").and_then(|()| out.flush()).is_err()
+            {
+                return;
+            }
         }
     }
 }
@@ -45,6 +95,10 @@ This site needs the user's sign-in, so open it in their browser with the claude-
 - If the browser does not answer, or nobody is signed in, do not try to sign in. Ask the user to open the browser, sign
   in there and tell you to go on. While the user is away, make that a line with `Question:` and go on without the site.
 - As evidence give the address. Ask the user to save and attach a scan that proves something.";
+
+const START_ELSEWHERE: &str = "\
+- When the user wants to check their tree, verify someone, find relatives, read a document or get places to search, call
+  `start_task` first: it says how to do it.";
 
 const START: &str = "\
 - The user works with the tree in the program Heartwood and decides about your proposals there. When they want to check
@@ -252,13 +306,16 @@ impl Server {
                 });
                 if self.guide {
                     hello["capabilities"]["prompts"] = json!({});
-                    hello["instructions"] = json!(format!("{}\n{START}", skills::RULES));
+                    hello["instructions"] = json!(match self.elsewhere {
+                        Some(_) => format!("{}\n{START_ELSEWHERE}", skills::ELSEWHERE),
+                        None => format!("{}\n{START}", skills::RULES),
+                    });
                 }
                 hello
             }
             "ping" => json!({}),
             "tools/list" => {
-                let mut tools = tools();
+                let mut tools = if self.elsewhere.is_some() { tools_elsewhere() } else { tools() };
                 if let (true, Some(tools)) = (self.guide, tools.as_array_mut()) {
                     tools.insert(0, start_task());
                 }
@@ -295,19 +352,27 @@ impl Server {
     }
 
     fn call(&self, tool: &str, input: &Value) -> Result<Vec<Shown>, String> {
+        if self.elsewhere.is_some() && ONLY_IN_HEARTWOOD.contains(&tool) {
+            return Err(format!("\"{tool}\" works only with a tree in Heartwood."));
+        }
+        let exported = match self.elsewhere {
+            Some(_) if READ_TREE.contains(&tool) => Some(self.exported(text(input, "tree"))?),
+            _ => None,
+        };
         // read each time: the user and other programs change the files meanwhile
-        let reader = Reader::open(&self.tree, self.living)?;
+        let reader = Reader::open(exported.as_ref().unwrap_or(&self.tree), self.living)?;
+        let resources = self.elsewhere.is_none().then_some(&reader.project.resources[..]);
         match tool {
             "open_page" => {
                 if self.browser && web::for_browser(&self.tree, &reader.project.resources, text(input, "url"))? {
                     return Ok(vec![Shown::Text(BROWSER.into())]);
                 }
                 let again = input["again"].as_bool().unwrap_or(false);
-                let page = web::open(&self.tree, &reader.project.resources, text(input, "url"), again)?;
+                let page = web::open(&self.tree, resources, text(input, "url"), again)?;
                 let Some((url, scans)) = web::listed_scan(&page, part(input))? else {
                     return web::show(&page, part(input));
                 };
-                let scan = web::open(&self.tree, &reader.project.resources, &url, again)?;
+                let scan = web::open(&self.tree, resources, &url, again)?;
                 let about =
                     format!("Page {} of {scans}. Its own address, for `zoom` and as evidence: {url}", part(input));
                 Ok([vec![Shown::Text(about)], web::show(&scan, 1)?].into_iter().flatten().collect())
@@ -319,7 +384,7 @@ impl Server {
             "zoom" => {
                 let path = match text(input, "url") {
                     "" => self.document(&reader, text(input, "name"))?,
-                    url => web::open(&self.tree, &reader.project.resources, url, false)?.body,
+                    url => web::open(&self.tree, resources, url, false)?.body,
                 };
                 let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the picture: {e}"))?;
                 let area = input["area"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_f64()? as f32));
@@ -334,6 +399,17 @@ impl Server {
 
     /// A file that was attached for Claude, or that belongs to a source which may be shown
     fn document(&self, reader: &Reader, name: &str) -> Result<PathBuf, String> {
+        if self.elsewhere.is_some() {
+            let path = self.own_file(name)?;
+            // the text of the file would show living people
+            return if is_tree(&path) {
+                Err(format!("This is a tree. Give \"{name}\" as `tree` to the tools that read one."))
+            } else if attach::readable(&path) {
+                Ok(path)
+            } else {
+                Err(format!("\"{name}\" is not a kind of file that can be read here."))
+            };
+        }
         let attached = documents(&self.tree);
         if attached.iter().any(|file| file == name) {
             return Ok(web::documents_dir(&self.tree)?.join(name));
@@ -360,6 +436,7 @@ impl Server {
                 guide.map(|(_, _, text)| text.to_string()).ok_or("There is no such guide.".into())
             }
             "list_sources" => Ok(reader.sources()),
+            "list_documents" if self.elsewhere.is_some() => self.own_files(text(input, "words")),
             "list_documents" => {
                 let words = text(input, "words").to_lowercase();
                 let mut names = documents(&self.tree);
@@ -390,14 +467,100 @@ impl Server {
         if *whom == About::Someone && person.is_empty() {
             return Err("Ask the user which person this is about.".into());
         }
-        let reader = Reader::open(&self.tree, self.living)?;
         let task = skills::task(name, &about).unwrap_or_default();
+        if self.elsewhere.is_some() {
+            return Ok(format!("{}\n{task}", skills::ELSEWHERE));
+        }
+        let reader = Reader::open(&self.tree, self.living)?;
         Ok(format!(
             "{}\n{task}\n\nThe tree: {}\n\nResources:\n{}",
             skills::RULES,
             reader.overview(),
             reader.resources()?
         ))
+    }
+
+    /// The folder that the user chose for documents and exported trees
+    fn folder(&self) -> Result<PathBuf, String> {
+        let folder = self.elsewhere.as_ref().and_then(|elsewhere| elsewhere.documents.as_ref());
+        let folder = folder.ok_or(
+            "The user has not chosen a folder of documents. It is a setting of the Heartwood extension, or \
+             `--documents=folder` where Heartwood is started.",
+        )?;
+        folder.canonicalize().map_err(|e| format!("The folder of documents can't be read. {}: {e}", folder.display()))
+    }
+
+    /// A file in that folder, and nothing outside it
+    fn own_file(&self, name: &str) -> Result<PathBuf, String> {
+        let folder = self.folder()?;
+        let file = folder.join(name).canonicalize().ok().filter(|file| file.starts_with(&folder) && file.is_file());
+        file.ok_or_else(|| format!("There is no document \"{name}\". `list_documents` has the names."))
+    }
+
+    fn own_files(&self, words: &str) -> Result<String, String> {
+        let folder = self.folder()?;
+        let (mut folders, mut names, mut seen) = (vec![folder.clone()], Vec::new(), 0);
+        while let Some(dir) = folders.pop().filter(|_| seen < MOST_FILES) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let (path, hidden) = (entry.path(), entry.file_name().to_string_lossy().starts_with('.'));
+                seen += 1;
+                // links are not followed: they can lead anywhere, also in a circle
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() && !hidden => folders.push(path),
+                    Ok(kind) if kind.is_file() && !hidden && (is_tree(&path) || attach::readable(&path)) => {
+                        let name = path.strip_prefix(&folder).unwrap_or(&path);
+                        names.push(name.to_string_lossy().replace('\\', "/"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let words = words.to_lowercase();
+        names.retain(|name| words.split_whitespace().all(|word| name.to_lowercase().contains(word)));
+        names.sort();
+        let more = names.len().saturating_sub(LISTED);
+        names.truncate(LISTED);
+        if more > 0 {
+            names.push(format!("… and {more} more. Give words from the name or folder."));
+        }
+        if seen >= MOST_FILES {
+            names.push("The folder is too large to list all of it. Ask the user to choose a smaller one.".into());
+        }
+        Ok(if names.is_empty() { "There are none.".into() } else { names.join("\n") })
+    }
+
+    /// A GEDCOM file as a tree of Heartwood, made once for each version of the file. It lies among what was fetched, so
+    /// clearing that in Preferences removes it too.
+    fn exported(&self, name: &str) -> Result<PathBuf, String> {
+        if name.is_empty() {
+            return Err("Give the name of an exported tree (.ged or .gdz) as `tree`. `list_documents` has the names. \
+                        Without one, ask the user to export the tree as GEDCOM into the folder of documents."
+                .into());
+        }
+        let file = self.own_file(name)?;
+        if !is_tree(&file) {
+            return Err(format!("\"{name}\" is not a GEDCOM file (.ged or .gdz)."));
+        }
+        let bytes = std::fs::read(&file).map_err(|e| format!("Could not read {name}: {e}"))?;
+        let trees = web::documents_dir(&self.tree)?;
+        let made = trees.join(format!("{:016x}", hash(&bytes)));
+        let title = project::file_name(&file.file_stem().unwrap_or_default().to_string_lossy());
+        if !made.join(&title).is_dir() {
+            // under another name until it is complete
+            let half = trees.join(format!("half-{}", std::process::id()));
+            std::fs::remove_dir_all(&half).ok();
+            let failed = |e: std::io::Error| format!("Could not read the tree into {}: {e}", trees.display());
+            std::fs::create_dir_all(half.join(&title)).map_err(failed)?;
+            let imported = import::import(&half.join(&title), &file);
+            let kept = imported.and_then(|()| {
+                std::fs::create_dir_all(&made)
+                    .and_then(|()| std::fs::rename(half.join(&title), made.join(&title)))
+                    .or_else(|e| if made.join(&title).is_dir() { Ok(()) } else { Err(failed(e)) })
+            });
+            std::fs::remove_dir_all(&half).ok();
+            kept?;
+        }
+        Ok(made.join(title))
     }
 
     fn keep(&self, proposal: &Proposal) -> Result<String, String> {
@@ -428,6 +591,30 @@ impl Server {
         let lines: Vec<String> = lines.collect();
         if lines.is_empty() { "There are none yet.".into() } else { lines.join("\n") }
     }
+}
+
+fn is_tree(path: &Path) -> bool {
+    path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("ged") || ending.eq_ignore_ascii_case("gdz"))
+}
+
+/// The tools for a tree that is not in Heartwood
+fn tools_elsewhere() -> Value {
+    let mut tools = tools();
+    let list = tools.as_array_mut().expect("it is a list");
+    list.retain(|tool| !ONLY_IN_HEARTWOOD.contains(&text(tool, "name")));
+    for tool in list {
+        let name = text(tool, "name").to_string();
+        if let Some((_, description)) = ELSEWHERE.iter().find(|(known, _)| *known == name) {
+            tool["description"] = json!(description);
+        }
+        if READ_TREE.contains(&name.as_str()) {
+            let schema = &mut tool["inputSchema"];
+            schema["properties"]["tree"] =
+                json!({"type": "string", "description": "The exported tree: a .ged or .gdz file from list_documents"});
+            schema["required"].as_array_mut().expect("it is a list").push(json!("tree"));
+        }
+    }
+    tools
 }
 
 fn part(input: &Value) -> usize {
@@ -588,7 +775,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         import::import(dir.path(), Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
         let tree = dir.path().to_path_buf();
-        (dir, Server { tree, living, guide: false, browser: false })
+        (dir, Server { tree, living, guide: false, browser: false, elsewhere: None })
     }
 
     fn call(server: &Server, tool: &str, input: Value) -> (String, bool) {
@@ -635,6 +822,73 @@ mod tests {
         assert!(call(&server, "start_task", json!({"task": "tree"})).0.contains("How to verify one person"));
         assert!(call(&server, "read_guide", json!({"name": "Lithuania"})).0.contains("Kowno"));
         assert!(call(&server, "start_task", json!({"task": "check"})).1);
+    }
+
+    #[test]
+    fn works_without_a_tree_of_its_own() {
+        let (home, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (documents, tree) = (folder.path().join("Family"), home.path().to_path_buf());
+        std::fs::create_dir_all(documents.join("scans")).unwrap();
+        let family = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged");
+        std::fs::copy(family, documents.join("Our tree.GED")).unwrap();
+        std::fs::write(documents.join("scans/34.jpg"), web::tests::jpeg(300, 300)).unwrap();
+        std::fs::write(documents.join("scans/key.pem"), "secret").unwrap();
+        std::fs::write(folder.path().join("private.txt"), "secret").unwrap();
+        let elsewhere = Some(Elsewhere { documents: Some(documents.clone()) });
+        let server = Server { tree, living: false, guide: true, browser: false, elsewhere };
+        let ask =
+            |method: &str| server.answer(&json!({"id": 1, "method": method}).to_string()).unwrap()["result"].clone();
+
+        // what Claude is told fits the tools that it has
+        let hello = ask("initialize")["instructions"].as_str().unwrap().to_string();
+        assert!(hello.contains("not in Heartwood") && hello.contains("start_task"));
+        let tools = ask("tools/list")["tools"].as_array().unwrap().clone();
+        let named = |name: &str| tools.iter().find(|tool| tool["name"] == name);
+        assert!(named("propose").is_none() && named("zoom").is_some());
+        assert_eq!(named("read_person").unwrap()["inputSchema"]["required"], json!(["id", "tree"]));
+        for name in ONLY_IN_HEARTWOOD.iter().chain(&READ_TREE).chain(ELSEWHERE.iter().map(|(name, _)| name)) {
+            assert!(super::tools().as_array().unwrap().iter().any(|tool| tool["name"] == *name), "{name}");
+        }
+        assert!(!call(&server, "propose", json!({})).1);
+        let task = call(&server, "start_task", json!({"task": "verify", "person": "Edith Marsh"}));
+        assert!(task.1 && task.0.contains("The person: Edith Marsh") && !task.0.contains("The tree:"));
+
+        // the user's folder, and nothing beside it
+        assert_eq!(call(&server, "list_documents", json!({})).0, "Our tree.GED\nscans/34.jpg");
+        assert_eq!(call(&server, "list_documents", json!({"words": "SCANS 34"})).0, "scans/34.jpg");
+        assert!(call(&server, "zoom", json!({"name": "scans/34.jpg", "area": [0, 0, 50, 50]})).1);
+        for name in ["../private.txt", "scans/key.pem", "scans", "", "Our tree.GED"] {
+            assert!(!call(&server, "open_document", json!({"name": name})).1, "{name}");
+        }
+        assert!(!call(&server, "open_document", json!({"name": folder.path().join("private.txt")})).1);
+
+        // the exported tree, also when it has changed
+        let read = |tool: &str, mut input: Value| {
+            input["tree"] = json!("Our tree.GED");
+            call(&server, tool, input)
+        };
+        assert!(!call(&server, "check_tree", json!({})).1, "which tree?");
+        assert!(!call(&server, "check_tree", json!({"tree": "scans/34.jpg"})).1);
+        assert!(read("check_tree", json!({})).0.starts_with("Our tree: 17 people"));
+        assert!(read("read_person", json!({"id": "Edith Marsh"})).1);
+        assert!(!read("find_people", json!({})).0.contains("Rose"));
+        let text = std::fs::read_to_string(family).unwrap().replace("Edith", "Judith");
+        std::fs::write(documents.join("Our tree.GED"), text).unwrap();
+        assert!(read("read_person", json!({"id": "Judith Marsh"})).1);
+
+        // any public site, unless it forbids it
+        let head = "200 OK\r\nContent-Type: text/html\r\n".to_string();
+        let rules = b"User-agent: *\nDisallow: /closed".to_vec();
+        let robots = ("/robots.txt", "200 OK\r\n".to_string(), rules);
+        let (site, _) =
+            web::tests::website(vec![robots, ("/a", head.clone(), b"Births".to_vec()), ("/closed", head, vec![])]);
+        assert_eq!(call(&server, "open_page", json!({"url": format!("{site}/a")})).0, "Births");
+        assert!(!call(&server, "open_page", json!({"url": format!("{site}/closed")})).1);
+        assert!(!call(&server, "open_page", json!({"url": "https://www.geni.com/"})).1);
+
+        let server = Server { elsewhere: Some(Elsewhere { documents: None }), ..server };
+        assert!(call(&server, "list_documents", json!({})).0.contains("has not chosen"));
+        assert!(call(&server, "read_guide", json!({"name": "lithuania"})).1);
     }
 
     /// Rose was born in 1985 and nothing says that she died

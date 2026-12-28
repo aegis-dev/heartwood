@@ -52,8 +52,17 @@ pub fn local_dir(tree: &Path) -> Result<PathBuf, String> {
         return Ok(tree.join(".local"));
     }
     let name = tree.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let name = format!("{name}-{:016x}", crate::research::hash(&tree.to_string_lossy()));
+    let name = format!("{name}-{:016x}", crate::research::hash(tree.to_string_lossy().as_bytes()));
     Ok(local_data().ok_or("There is no folder for the app's data")?.join(name))
+}
+
+/// Stands for the tree when Claude works on one that is kept elsewhere. It stays empty: what is fetched goes to its
+/// local data. The name is what the user sees in Preferences.
+pub fn no_tree() -> Result<PathBuf, String> {
+    let data = local_data().ok_or("There is no folder for the app's data")?;
+    let dir = data.with_file_name("Without a project");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+    Ok(dir)
 }
 
 /// A folder for each tree
