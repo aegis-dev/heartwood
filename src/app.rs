@@ -984,14 +984,14 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         import::import(dir.path(), Path::new(FAMILY)).unwrap();
         let mut test = Test::start(dir.path(), cx).await;
-        test.act(|window, cx| window.press("ctrl-,", cx));
+        test.act(|window, cx| window.press("secondary-,", cx));
         test.act(|window, cx| window.click("Dark", cx));
         test.act(|window, cx| window.click("Solarized Dark", cx));
         test.act(|_, cx| assert_eq!(cx.theme().theme_name(), "Solarized Dark"));
         test.act(|window, cx| window.click("Text", cx));
         assert!(test.act(|window, _| window.try_find("Solarized Dark")).is_none());
         test.act(|window, _| window.find("font"));
-        test.act(|window, cx| window.press("ctrl-f", cx)); // does not reach what is underneath
+        test.act(|window, cx| window.press("secondary-f", cx)); // does not reach what is underneath
         test.act(|window, cx| window.input("zukas", cx));
         test.act(|window, cx| window.press("escape", cx));
         assert!(test.act(|window, _| window.try_find("font")).is_none());

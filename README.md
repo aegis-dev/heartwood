@@ -227,5 +227,14 @@ another editor show up by themselves. Files it cannot read, links to people who 
 file and people who are their own ancestors are listed behind the warning sign at the bottom left. Everyone else is
 still shown, and the app never writes to a file that it could not read.
 
+## License
+
+Copyright 2026 [aegis-dev](https://github.com/aegis-dev). Heartwood is free software under the [GNU AGPL 3.0](LICENSE). Anyone may use it, also
+for paid work. Whoever distributes a program made from its code, or offers one over a network, must publish that program's
+source under the same license. To use the code in a closed program, ask for a separate license.
+
+The libraries, the font Source Sans 3 and the code in `vendor/` keep their own licenses, which come with every release in
+`LICENSES.txt`.
+
 The themes Ayu, Catppuccin, Everforest, Flexoki, Gruvbox, Solarized and Tokyo Night are the work of their authors,
 as adapted by [gpui-component](https://github.com/longbridge/gpui-kit).

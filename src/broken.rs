@@ -346,7 +346,7 @@ async fn a_property_changed_on_both_sides_is_told_once(cx: &mut TestAppContext) 
     let edit = |test: &mut Test, field: &'static str, text: &str| {
         test.act(|window, cx| window.click("edit", cx));
         test.act(|window, cx| window.click(field, cx));
-        test.act(|window, cx| window.press("ctrl-a", cx));
+        test.act(|window, cx| window.press("secondary-a", cx));
         test.act(|window, cx| window.input(text, cx));
     };
     let save = |test: &mut Test| test.act(|window, cx| app.update(cx, |app, cx| app.save(window, cx)));
