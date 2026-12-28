@@ -267,7 +267,7 @@ impl Reader {
     pub fn find_people(&self, typed: &str) -> String {
         let found = (0..self.people().len()).filter(|i| {
             let p = &self.people()[*i];
-            if self.hidden[*i] { typed.trim().is_empty() } else { crate::app::found(typed, &p.name, &p.married_name) }
+            if self.hidden[*i] { typed.trim().is_empty() } else { project::found(typed, &p.name, &p.married_name) }
         });
         let found: Vec<usize> = found.collect();
         let lines: Vec<String> = found.iter().take(100).map(|i| self.line(*i)).collect();
@@ -432,7 +432,7 @@ impl Reader {
 
         let mut same: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, p) in people.iter().enumerate().filter(|(i, p)| !self.hidden[*i] && p.name.contains(' ')) {
-            same.entry(crate::app::fold(&p.name)).or_default().push(i);
+            same.entry(project::fold(&p.name)).or_default().push(i);
         }
         let mut twice = Vec::new();
         for group in same.values() {

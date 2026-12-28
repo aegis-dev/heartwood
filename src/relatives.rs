@@ -3,14 +3,14 @@
 use crate::app::{App, Outcome, Side};
 use crate::form::Form;
 use crate::kin::Kin;
-use crate::person::person_row;
-use crate::project::{self, Person};
+use crate::parts::{person_row, title};
+use crate::project::{self, PEOPLE, Person};
 use crate::tree::{Go, display_name, years};
 use gpui_kit::component::button::{Button, ButtonVariant};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Selectable, Sizable, StyledExt, WindowExt};
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 
@@ -106,7 +106,7 @@ impl App {
         if let Side::Picker(_) = &self.panel { self.relate(i) } else { self.select(i) }
     }
 
-    fn place_of(&self, id: &str) -> Option<usize> {
+    pub fn place_of(&self, id: &str) -> Option<usize> {
         self.people().iter().position(|p| p.id == id)
     }
 
@@ -174,24 +174,26 @@ impl App {
         Ok(())
     }
 
-    pub fn ask_to_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.inspected() else { return };
-        let (id, title) = (p.id.clone(), format!("Remove {}?", display_name(p)));
-        let app = cx.weak_entity();
+    /// `folder` is `PEOPLE`, `SOURCES` or `RESOURCES`
+    pub fn ask_to_remove(&mut self, folder: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let person = self.place_of(id).filter(|_| folder == PEOPLE).map(|i| display_name(&self.people()[i]));
+        let title = format!("Remove {}?", person.unwrap_or(id));
+        let relatives = if person.is_some() { ", and relatives are no longer linked to this person" } else { "" };
+        let about = format!(
+            "The file moves to the folder \".trash\" in this project{relatives}. Notes that mention it stay as they are."
+        );
+        let (id, app) = (id.to_string(), cx.weak_entity());
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (id, app) = (id.clone(), app.clone());
             alert
                 .confirm()
                 .title(title.clone())
-                .description(
-                    "The file moves to the folder \".trash\" in this project, and relatives are no longer linked \
-                     to this person. Notes that mention them stay as they are.",
-                )
+                .description(about.clone())
                 .ok_text("Remove")
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     let done = app.update(cx, |app, cx| {
-                        let outcome = app.remove(&id, window, cx);
+                        let outcome = app.remove(folder, &id, window, cx);
                         app.report(outcome, window, cx);
                     });
                     done.is_ok()
@@ -199,13 +201,16 @@ impl App {
         });
     }
 
-    pub fn remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let removed = project::remove(&self.dir(), id);
-        if removed.is_ok() {
+    pub fn remove(&mut self, folder: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let removed = project::remove(&self.dir(), folder, id);
+        if removed.is_ok() && folder == PEOPLE {
             self.close_panel(window, cx);
+        } else if removed.is_ok() {
+            (self.source, self.form) = (None, None);
+            self.focus.focus(window, cx);
         }
         self.reload()?; // relatives may have changed even if it failed
-        if removed.is_ok() && !self.people().is_empty() {
+        if removed.is_ok() && folder == PEOPLE && !self.people().is_empty() {
             self.tree.next = Some(Go::Close);
         }
         removed
@@ -262,12 +267,7 @@ impl App {
             }))
             .child(
                 div()
-                    .child(
-                        div()
-                            .text_size(px(22.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child(format!("Add a {}", relation.name())),
-                    )
+                    .child(title(format!("Add a {}", relation.name())))
                     .child(div().text_color(muted).child(format!("of {}", display_name(person)))),
             )
             .children(others)

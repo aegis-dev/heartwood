@@ -2,6 +2,7 @@
 
 use crate::app::{App, Ask, Side, View};
 use crate::form::Form;
+use crate::parts::{fact, person_row, title};
 use crate::project::{self, PEOPLE};
 use crate::relatives::Relation;
 use crate::tree::{display_name, years};
@@ -12,8 +13,8 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt};
 use gpui_kit::{
-    App as Cx, Context, FontWeight, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels,
-    Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, assets, div, img, prelude::FluentBuilder, px,
+    Context, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, assets, div, img, prelude::FluentBuilder, px,
 };
 use std::path::PathBuf;
 
@@ -29,7 +30,6 @@ impl App {
             .px_3()
             .pt_3()
             .when_some(person, |bar, p| {
-                let file = format!("{}.md", p.id);
                 let ask = Button::new("ask-claude").ghost().icon(Icon::new(assets::IconName::Bot));
                 let ask = ask.tooltip("Verify or find relatives with Claude");
                 let ask = ask.on_click(cx.listener(|app, _, window, cx| app.show(View::Agent, window, cx)));
@@ -39,15 +39,7 @@ impl App {
                         app.form = Some(Form::person(&p, &app.note, window, cx));
                         cx.notify();
                     })))
-                    .child(Button::new("file").ghost().label("Show file").tooltip(file).on_click(cx.listener(
-                        |app, _, window, cx| {
-                            let Some(p) = app.inspected() else { return };
-                            match project::file(&app.dir(), PEOPLE, &p.id) {
-                                Ok(file) => cx.reveal_path(&file),
-                                Err(e) => app.report(Err(e), window, cx),
-                            }
-                        },
-                    )))
+                    .child(self.file_button(PEOPLE, &p.id, cx))
             })
             .child(Button::new("close-panel").ghost().icon(IconName::Close).tooltip("Close").on_click(cx.listener(
                 |app, _, window, cx| {
@@ -57,7 +49,7 @@ impl App {
                 },
             )));
         let content = if let Some(form) = &self.form {
-            let title = div().text_size(px(22.0)).font_weight(FontWeight::BOLD).child(match &self.panel {
+            let title = title(match &self.panel {
                 _ if !form.is_new() => "Edit person".to_string(),
                 Side::Picker(picker) => format!("New {}", picker.relation.name()),
                 _ => "New person".to_string(),
@@ -74,7 +66,7 @@ impl App {
             div()
                 .v_flex()
                 .gap_2()
-                .child(div().text_size(px(22.0)).font_weight(FontWeight::BOLD).child("Files that need attention"))
+                .child(title("Files that need attention"))
                 .children(problems.map(|problem| div().child(problem)))
                 .into_any_element()
         };
@@ -145,13 +137,7 @@ impl App {
                 .v_flex()
                 .items_start()
                 .gap_1()
-                .child(
-                    div()
-                        .text_size(px(23.0))
-                        .line_height(px(28.0))
-                        .font_weight(FontWeight::BOLD)
-                        .child(display_name(p).to_string()),
-                )
+                .child(title(display_name(p).to_string()))
                 .children(p.verified.then(|| {
                     let icon = Icon::new(assets::IconName::BadgeCheck).text_color(theme.primary);
                     div().id("is-verified").test_support().h_flex().gap_1().child(icon).child("Verified")
@@ -217,38 +203,4 @@ impl App {
             .children(groups)
             .child(self.show_note(format!("note {}", p.id), &self.note, cx))
     }
-}
-
-/// A name with years on the right, as wide as there is room
-pub fn person_row<I: Into<gpui_kit::ElementId>>(
-    id: I,
-    name: String,
-    years: String,
-    cx: &Cx,
-) -> impl StatefulInteractiveElement + Styled + IntoElement + use<I> {
-    let theme = cx.theme();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(name.clone())
-        .test_support()
-        .tab_index(0)
-        .h_flex()
-        .gap_2()
-        .px_2()
-        .py(px(3.0))
-        .rounded_md()
-        .cursor_pointer()
-        .hover(|style| style.bg(theme.accent))
-        .focus_visible(|style| style.bg(theme.accent))
-        .child(div().flex_1().min_w_0().truncate().child(name))
-        .child(div().flex_none().text_size(px(13.5)).text_color(theme.muted_foreground).child(years))
-}
-
-/// A label and what is known
-pub fn fact(label: &'static str, content: impl IntoElement, cx: &Cx) -> gpui_kit::Div {
-    div()
-        .flex()
-        .child(div().flex_none().w(px(108.0)).text_color(cx.theme().muted_foreground).child(label))
-        .child(div().flex_1().min_w_0().child(content))
 }

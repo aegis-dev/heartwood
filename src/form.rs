@@ -6,7 +6,7 @@ use crate::gedcom::clean;
 use crate::project::{self, Changes, EVIDENCE, PEOPLE, Person, RESOURCES, Resource, SOURCES, Source};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Enter, Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Escape, Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Selectable, StyledExt, WindowExt};
 use gpui_kit::{
@@ -267,6 +267,13 @@ impl App {
         self.report(outcome, window, cx);
     }
 
+    fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form = None;
+        self.focus.focus(window, cx);
+        let outcome = self.reload(); // the files may have changed meanwhile
+        self.report(outcome, window, cx);
+    }
+
     pub fn edit_form(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
         let row = |label: &'static str, field: AnyElement| {
@@ -285,20 +292,17 @@ impl App {
                 cx.notify();
             }
         }));
-        let deceased = Checkbox::new("deceased").label("Deceased").checked(form.deceased);
-        let deceased = deceased.on_click(cx.listener(|app, checked, _, cx| {
-            if let Some(form) = &mut app.form {
-                form.deceased = *checked;
-                cx.notify();
-            }
-        }));
-        let verified = Checkbox::new("verified").label("Verified").checked(form.verified);
-        let verified = verified.on_click(cx.listener(|app, checked, _, cx| {
-            if let Some(form) = &mut app.form {
-                form.verified = *checked;
-                cx.notify();
-            }
-        }));
+        let check = |id: &'static str, label: &'static str, on: bool, set: fn(&mut Form, bool)| {
+            Checkbox::new(id).label(label).checked(on).on_click(cx.listener(move |app, checked, _, cx| {
+                if let Some(form) = &mut app.form {
+                    set(form, *checked);
+                    cx.notify();
+                }
+            }))
+        };
+        let deceased = check("deceased", "Deceased", form.deceased, |form, on| form.deceased = on);
+        let verified = check("verified", "Verified", form.verified, |form, on| form.verified = on);
+        let login = check("login", "It needs my account", form.login, |form, on| form.login = on);
         let covers = ButtonGroup::new("covers").multiple(true).children(COVERS.map(|(name, label)| {
             Button::new(name).label(label).selected(form.covers.split(", ").any(|covered| covered == name))
         }));
@@ -312,32 +316,29 @@ impl App {
                 cx.notify();
             }
         }));
-        let login = Checkbox::new("login").label("It needs my account");
-        let login = login.checked(form.login).on_click(cx.listener(|app, checked, _, cx| {
-            if let Some(form) = &mut app.form {
-                form.login = *checked;
-                cx.notify();
-            }
-        }));
         let notes =
             if form.folder == RESOURCES { "What it has and how to search it (Markdown)" } else { "Notes (Markdown)" };
         let save = Button::new("save").primary().label("Save");
         let save = save.on_click(cx.listener(|app, _, window, cx| app.save_and_tell(window, cx)));
-        let cancel = Button::new("cancel").label("Cancel").on_click(cx.listener(|app, _, window, cx| {
-            app.form = None;
-            app.focus.focus(window, cx);
-            let outcome = app.reload(); // the files may have changed meanwhile
-            app.report(outcome, window, cx);
-        }));
-        let remove = (form.folder == PEOPLE && !form.is_new()).then(|| {
-            let remove = Button::new("remove").ghost().label("Remove person").text_color(cx.theme().danger);
-            remove.on_click(cx.listener(|app, _, window, cx| app.ask_to_remove(window, cx)))
+        let cancel = Button::new("cancel")
+            .label("Cancel")
+            .on_click(cx.listener(|app, _, window, cx| app.stop_editing(window, cx)));
+        let remove = form.id.clone().map(|id| {
+            let folder = form.folder;
+            let remove = Button::new("remove").ghost().label("Remove").text_color(cx.theme().danger);
+            remove.on_click(cx.listener(move |app, _, window, cx| app.ask_to_remove(folder, &id, window, cx)))
         });
         div()
             .v_flex()
             .gap_2()
             // from a text box of one line, or with Ctrl
             .on_action(cx.listener(|app, _: &Enter, window, cx| app.save_and_tell(window, cx)))
+            .capture_action(cx.listener(|app, _: &Escape, window, cx| {
+                cx.stop_propagation(); // or it closes the panel too
+                if !app.unsaved(window, cx) {
+                    app.stop_editing(window, cx);
+                }
+            }))
             .children(fields)
             .when(form.folder == PEOPLE, |page| {
                 page.child(row("Sex", sexes.into_any_element())).child(deceased).child(verified)

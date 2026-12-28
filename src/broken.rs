@@ -200,7 +200,7 @@ fn a_failed_removal_keeps_the_relatives() {
     let dir = oakleys();
     let before = project::open(dir.path()).unwrap();
     fs::write(dir.path().join(".trash"), "in the way").unwrap();
-    assert!(project::remove(dir.path(), "Edith Marsh").is_err());
+    assert!(project::remove(dir.path(), PEOPLE, "Edith Marsh").is_err());
     assert_eq!(project::open(dir.path()).unwrap(), before);
 }
 

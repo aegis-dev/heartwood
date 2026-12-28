@@ -3,7 +3,7 @@ name = "heartwood"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "A desktop viewer for family trees kept as Markdown files"
+description = "A desktop app for family trees kept as Markdown files"
 
 [dependencies]
 base64 = "0.23"

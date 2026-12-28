@@ -3,23 +3,20 @@
 
 use crate::app::{App, Ask, Outcome, View};
 use crate::form::Form;
-use crate::person::{fact, person_row};
-use crate::project::{self, IMAGE_TYPES, RESOURCES, Resource, SOURCES, Source};
+use crate::parts::{count, fact, heading, person_row, small, title};
+use crate::project::{self, RESOURCES, Resource, SOURCES, Source};
+use crate::settings::Settings;
 use crate::tree::{display_name, years};
 use crate::{import, web};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, IconName, StyledExt};
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, Role, SharedString,
+    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px, relative,
     uniform_list,
 };
 use std::path::Path;
-
-fn count(number: usize, one: &str, many: &str) -> String {
-    format!("{number} {}", if number == 1 { one } else { many })
-}
 
 impl App {
     fn sources(&self) -> &[Source] {
@@ -77,8 +74,7 @@ impl App {
                 (false, false) => "Edit source",
                 (false, true) => "Edit resource",
             };
-            let title = div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child(title);
-            div().v_flex().gap_4().child(title).child(self.edit_form(form, cx)).into_any_element()
+            div().v_flex().gap_4().child(self::title(title)).child(self.edit_form(form, cx)).into_any_element()
         } else if let Some(source) = self.chosen_source() {
             self.source(source, cx).into_any_element()
         } else if let Some(resource) = self.chosen_resource() {
@@ -86,8 +82,7 @@ impl App {
         } else {
             let part = |title: &'static str, text: &'static str, button: Button| {
                 let text = div().text_color(theme.muted_foreground).child(text);
-                let title = div().text_size(px(19.0)).font_weight(FontWeight::BOLD).child(title);
-                div().v_flex().items_start().gap_2().child(title).child(text).child(button)
+                div().v_flex().items_start().gap_2().child(heading(title)).child(text).child(button)
             };
             let resource = Button::new("first-resource").label("New resource").icon(IconName::Plus);
             let source = Button::new("first-source").label("New source").icon(IconName::Plus);
@@ -128,7 +123,8 @@ impl App {
         let add_source = add_source.on_click(cx.listener(|app, _, window, cx| app.new_source(window, cx)));
         let (resources, total) = (self.resources(), self.sources().len());
         let resource_rows = resources.iter().map(|r| {
-            let about = r.covers.clone().unwrap_or_else(|| "not said what it has".into());
+            let site = || r.url.as_deref().and_then(web::site_of);
+            let about = r.covers.clone().or_else(site).unwrap_or_default();
             self.row(r.id.clone(), r.title.clone(), about, cx)
         });
         let resource_rows: Vec<_> = resource_rows.collect();
@@ -172,7 +168,7 @@ impl App {
             .focus_visible(|style| style.bg(accent))
             .when(self.source.as_ref() == Some(&id), |row| row.bg(accent))
             .child(div().truncate().child(title))
-            .child(div().truncate().text_size(px(13.0)).text_color(theme.muted_foreground).child(about))
+            .child(small(about, cx).truncate())
             .on_click(cx.listener(move |app, _, window, cx| app.click_source(&id, window, cx)));
         div().w_full().px_2().pb(px(2.0)).child(row).into_any_element()
     }
@@ -183,13 +179,7 @@ impl App {
             app.form = Some(Form::resource(&resource, &app.source_note, window, cx));
             cx.notify();
         }));
-        let id = resource.id.clone();
-        let file = Button::new("file").ghost().label("Show file").on_click(cx.listener(move |app, _, window, cx| {
-            match project::file(&app.dir(), RESOURCES, &id) {
-                Ok(file) => cx.reveal_path(&file),
-                Err(e) => app.report(Err(e), window, cx),
-            }
-        }));
+        let file = self.file_button(RESOURCES, &resource.id, cx);
         let mut facts = Vec::new();
         if let Some(url) = &resource.url {
             facts.push(self.address(url.clone(), cx));
@@ -197,14 +187,16 @@ impl App {
         if let Some(covers) = &resource.covers {
             facts.push(fact("Covers", div().child(covers.clone()), cx));
         }
-        let by_hand = resource.login || resource.url.as_deref().is_some_and(web::by_hand);
-        let who = if by_hand {
-            "Only you can open it. Claude will say what to look for there, and can read what you download."
-        } else {
-            "Claude can open its pages, slowly and as the site allows it."
+        let who = match &resource.url {
+            Some(url) if !resource.login && !web::by_hand(url) => {
+                "Claude can open its pages, slowly and as the site allows it."
+            }
+            Some(_) if web::signs_in(resource) && cx.global::<Settings>().browser == Some(true) => {
+                "Claude searches it in your browser, where you are signed in."
+            }
+            _ => "Only you can open it. Claude will say what to look for there, and can read what you download.",
         };
         facts.push(fact("Claude", div().child(who), cx));
-        let title = div().text_size(px(25.0)).line_height(px(31.0)).font_weight(FontWeight::BOLD);
         div()
             .v_flex()
             .gap_4()
@@ -212,7 +204,7 @@ impl App {
                 div()
                     .v_flex()
                     .gap_1()
-                    .child(title.child(resource.title.clone()))
+                    .child(title(resource.title.clone()))
                     .child(div().h_flex().gap_1().ml(px(-10.0)).child(edit).child(file)),
             )
             .child(div().v_flex().gap_1().children(facts))
@@ -246,13 +238,7 @@ impl App {
                         app.choose(Ask::File, window, cx, move |app, file, _, _| app.attach(&id, file));
                     })),
             );
-        let id = source.id.clone();
-        let buttons = buttons.child(Button::new("file").ghost().label("Show file").on_click(cx.listener(
-            move |app, _, window, cx| match project::file(&app.dir(), SOURCES, &id) {
-                Ok(file) => cx.reveal_path(&file),
-                Err(e) => app.report(Err(e), window, cx),
-            },
-        )));
+        let buttons = buttons.child(self.file_button(SOURCES, &source.id, cx));
 
         let texts = [("Author", &source.author), ("Published", &source.published), ("Kept at", &source.repository)];
         let texts = texts.into_iter().filter_map(|(label, text)| Some(fact(label, div().child(text.clone()?), cx)));
@@ -264,9 +250,7 @@ impl App {
         let attached = source.file.as_ref().and_then(|name| {
             let name = import::percent_decode(name);
             let path = project::attachment(&self.dir(), &name)?;
-            let picture = path
-                .extension()
-                .is_some_and(|ext| IMAGE_TYPES.contains(&ext.to_string_lossy().to_lowercase().as_str()));
+            let picture = project::is_picture(&path);
             // shown in its folder and never started: files can come from other people
             let show = path.clone();
             let link = div().id("attached").cursor_pointer().text_color(cx.theme().link).child(name);
@@ -288,19 +272,7 @@ impl App {
         div()
             .v_flex()
             .gap_4()
-            .child(
-                div()
-                    .v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(25.0))
-                            .line_height(px(31.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child(source.title.clone()),
-                    )
-                    .child(buttons),
-            )
+            .child(div().v_flex().gap_1().child(title(source.title.clone())).child(buttons))
             .when(!facts.is_empty(), |page| page.child(div().v_flex().gap_1().children(facts)))
             .children(attached)
             .child(self.show_note(format!("source note {}", source.id), &self.source_note, cx))

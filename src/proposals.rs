@@ -190,10 +190,6 @@ fn dir_of(tree: &Path) -> Result<PathBuf, String> {
     Ok(local_dir(tree)?.join("proposals"))
 }
 
-fn text_of(proposal: &Proposal) -> String {
-    serde_json::to_string_pretty(proposal).expect("a proposal is plain data")
-}
-
 /// The oldest first. A file that can't be read is not a proposal.
 pub fn list(tree: &Path) -> Vec<Proposal> {
     let entries = dir_of(tree).ok().and_then(|dir| fs::read_dir(dir).ok());
@@ -216,12 +212,13 @@ pub fn add(tree: &Path, proposal: &Proposal) -> Result<usize, String> {
     while dir.join(format!("{number}.json")).exists() {
         number += 1;
     }
-    project::write(&dir.join(format!("{number}.json")), &text_of(proposal))?;
+    keep(tree, &Proposal { number, ..proposal.clone() })?;
     Ok(number)
 }
 
 fn keep(tree: &Path, proposal: &Proposal) -> Result<(), String> {
-    project::write(&dir_of(tree)?.join(format!("{}.json", proposal.number)), &text_of(proposal))
+    let text = serde_json::to_string_pretty(proposal).expect("a proposal is plain data");
+    project::write(&dir_of(tree)?.join(format!("{}.json", proposal.number)), &text)
 }
 
 /// Remembers how files were before they are changed

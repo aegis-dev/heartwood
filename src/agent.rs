@@ -3,7 +3,7 @@
 use crate::app::{App, Outcome, View};
 use crate::attach::Attachment;
 use crate::claude::{self, Event, Question, Status};
-use crate::dates::readable;
+use crate::parts::{card, small, title};
 use crate::project::Person;
 use crate::proposals::{self, Proposal, State};
 use crate::research::{self, Reader, with_living};
@@ -11,7 +11,6 @@ use crate::settings::{self, Settings, local_dir};
 use crate::tree::display_name;
 use crate::usage::{self, Entry, Plan, Totals, Used};
 use crate::{browser, skills, web};
-use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -20,8 +19,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder, px,
+    PathPromptOptions, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder, px,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -149,7 +148,7 @@ fn questions(items: &[Item]) -> Vec<&str> {
 pub struct Agent {
     pub status: Status,
     chat: Chat,
-    proposals: Vec<Proposal>,
+    pub proposals: Vec<Proposal>,
     /// Who may be alive, but is shown to Claude
     shown: Vec<String>,
     /// How many are not
@@ -240,7 +239,10 @@ impl Agent {
             self.usage.iter().filter_map(|entry| if let Entry::Plan(plan) = entry { Some(*plan) } else { None });
         self.plan = plans.chain(self.plan).max_by_key(|plan| plan.at); // the account is the same for every tree
         self.read_proposals(tree);
-        self.scroll.scroll_to_bottom();
+        self.scroll = ScrollHandle::new();
+        if !self.chat.items.is_empty() {
+            self.scroll.scroll_to_bottom();
+        }
     }
 
     pub fn read_proposals(&mut self, tree: &Path) {
@@ -753,28 +755,9 @@ impl App {
         self.agent.stop();
         self.agent.run = None;
         self.agent.chat = Chat { done: std::mem::take(&mut self.agent.chat.done), ..Chat::default() };
+        self.agent.scroll = ScrollHandle::new();
         self.agent.keep(&self.dir());
         cx.notify();
-    }
-
-    /// Accepts, rejects or undoes a proposal
-    fn decide(
-        &mut self,
-        number: usize,
-        decision: fn(&Path, Proposal) -> Outcome,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let tree = self.dir();
-        // as it is now: another window may have decided
-        let proposal = proposals::list(&tree).into_iter().find(|p| p.number == number);
-        let known = self.agent.proposals.iter().find(|p| p.number == number).map(|p| p.state);
-        let outcome = match proposal.filter(|p| Some(p.state) == known) {
-            Some(proposal) => decision(&tree, proposal).and_then(|()| self.reload()),
-            None => Err("This was decided somewhere else.".into()),
-        };
-        self.agent.read_proposals(&tree);
-        self.report(outcome, window, cx);
     }
 
     pub fn agent_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -815,7 +798,7 @@ impl App {
     /// What is there before the first question
     fn agent_start(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.accent);
+        let (muted, accent) = (theme.muted_foreground, theme.accent);
         let about = "Claude can go through the tree and propose changes. Nothing is changed until you accept it, and \
                      people who may be alive stay hidden from Claude until you say otherwise.";
         let tasks = (self.agent.status == Status::Ready).then(|| {
@@ -827,20 +810,16 @@ impl App {
                 let label = if searches && person.is_none() { "Choose" } else { "Start" };
                 let button = Button::new(SharedString::from(format!("task {i}"))).label(label);
                 let first = new && task == Task::Tree;
-                let button = if first || !new { button.primary() } else { button };
+                let button = if task == Task::Tree { button.primary() } else { button };
                 let button = button.on_click(cx.listener(move |app, _, window, cx| app.start_task(task, window, cx)));
                 let name = match &person {
                     Some(person) if searches => format!("{name}: {person}"),
                     _ if first => format!("Start here: {}", name.to_lowercase()),
                     _ => name.to_string(),
                 };
-                div()
+                card(cx)
                     .h_flex()
                     .gap_4()
-                    .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(border)
                     .bg(accent.opacity(0.25))
                     .child(
                         div()
@@ -856,11 +835,7 @@ impl App {
         div()
             .v_flex()
             .gap_4()
-            .child(
-                div()
-                    .child(div().text_size(px(23.0)).font_weight(FontWeight::BOLD).child("Research"))
-                    .child(div().text_sm().text_color(muted).child("Runs Claude Code")),
-            )
+            .child(div().child(title("Research")).child(small("Runs Claude Code", cx)))
             .child(div().text_color(muted).child(about))
             .children(self.setup(cx))
             .children(self.questions(cx))
@@ -1013,9 +988,9 @@ impl App {
             _ => None,
         };
         let theme = cx.theme();
-        let card = div().v_flex().gap_2().p_4().rounded_lg().border_1().border_color(theme.border);
         Some(
-            card.child(div().font_weight(FontWeight::BOLD).child(title))
+            card(cx)
+                .child(div().font_weight(FontWeight::BOLD).child(title))
                 .when(!text.is_empty(), |card| card.child(div().text_color(theme.muted_foreground).child(text)))
                 .children(buttons.map(|buttons| buttons.h_flex().gap_2().pt_1())),
         )
@@ -1035,9 +1010,7 @@ impl App {
                     let text = with_living(&item.text, self.people());
                     self.show_note(format!("chat {i}"), &text, cx).into_any_element()
                 }
-                By::Tool => {
-                    div().text_size(px(13.5)).text_color(muted).child(doing(&item.text, item.times)).into_any_element()
-                }
+                By::Tool => small(doing(&item.text, item.times), cx).into_any_element(),
                 By::Error => div().text_color(danger).child(item.text.clone()).into_any_element(),
             });
         }
@@ -1123,163 +1096,16 @@ impl App {
                     .child(div().flex_1().min_w_0().id("message").child(field))
                     .child(button),
             )
-            .child(div().h_flex().gap_2().children(living).child(div().flex_1()).children(attach).children(fresh))
-    }
-
-    fn proposal_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let proposals = &self.agent.proposals;
-        let waiting = proposals.iter().filter(|p| p.state == State::Waiting);
-        let decided = proposals.iter().rev().filter(|p| p.state != State::Waiting).take(30);
-        let count = waiting.clone().count();
-        let title = match count {
-            0 => "Nothing to decide".into(),
-            1 => "1 proposal".into(),
-            _ => format!("{count} proposals"),
-        };
-        let cards: Vec<AnyElement> = waiting.chain(decided).map(|p| self.proposal(p, cx)).collect();
-        let list = div().size_full().v_flex().gap_3().px_4().pb_6().children(cards);
-        div()
-            .w(px(400.0))
-            .flex_none()
-            .h_full()
-            .v_flex()
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .child(div().px_4().py_3().font_weight(FontWeight::BOLD).child(title))
-            .child(div().flex_1().min_h_0().child(list.overflow_y_scrollbar().id("proposals")))
-    }
-
-    fn proposal(&self, p: &Proposal, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, link) = (theme.muted_foreground, theme.border, theme.link);
-        let number = p.number;
-        let id = |name: &str| SharedString::from(format!("{name} {number}"));
-        let name = |id: &String| {
-            let person = self.people().iter().find(|q| q.id == *id);
-            let new = self.agent.proposals.iter().find(|q| format!("#{}", q.number) == *id);
-            person.map(display_name).or(new.map(Proposal::new_name)).unwrap_or(id).to_string()
-        };
-        let new = p.new_name();
-        let title = if let Some(resource) = &p.resource {
-            format!("Search in: {}", resource.title)
-        } else if p.person.is_empty() {
-            format!("New person: {new}")
-        } else {
-            name(&p.person)
-        };
-        let place = self.people().iter().position(|q| q.id == p.person);
-        let title = div().id(id("proposed")).test_support().font_weight(FontWeight::BOLD).child(title);
-        let title = title.when_some(place, |title, i| {
-            title
-                .role(Role::Button)
-                .tab_index(0)
-                .cursor_pointer()
-                .text_color(link)
-                .on_click(cx.listener(move |app, _, window, cx| app.click_person(i, window, cx)))
-        });
-        let state = match p.state {
-            State::Waiting => p.confidence.clone(),
-            State::Accepted => "accepted".into(),
-            State::Rejected => "rejected".into(),
-            State::Undone => "undone".into(),
-        };
-        let row = |label: String, text: AnyElement| {
-            let label = div().flex_none().w(px(92.0)).text_color(muted).child(label);
-            div().flex().child(label).child(div().flex_1().min_w_0().child(text))
-        };
-        let mut rows = Vec::new();
-        for fact in p.facts.iter().filter(|fact| !(p.person.is_empty() && fact.key == "name")) {
-            let show =
-                |text: &str| if matches!(&*fact.key, "born" | "died") { readable(text) } else { text.to_string() };
-            let old = (!fact.old.is_empty()).then(|| div().line_through().text_color(muted).child(show(&fact.old)));
-            let new = if fact.new.is_empty() { "nothing".into() } else { show(&fact.new) };
-            let text = div().v_flex().children(old).child(new).into_any_element();
-            rows.push(row(proposals::label(&fact.key).to_string(), text));
-        }
-        for (label, people) in [("Parent", &p.parents), ("Partner", &p.partners), ("Child", &p.children)] {
-            rows.extend(
-                people.iter().map(|id| row(format!("Add {}", label.to_lowercase()), name(id).into_any_element())),
-            );
-        }
-        if let Some(resource) = &p.resource {
-            let url = resource.url.clone();
-            let address = div().id(id("address")).cursor_pointer().text_color(link).truncate().child(url.clone());
-            let address = address.on_click(move |_, _, cx| cx.open_url(&url));
-            rows.push(row("Address".into(), address.into_any_element()));
-            rows.push(row("Covers".into(), resource.covers.clone().into_any_element()));
-            if resource.login {
-                rows.push(row("Access".into(), "Only you can open it".into_any_element()));
-            }
-        }
-        let decided = p.state != State::Waiting;
-        let evidence = p.evidence.iter().chain(&p.findings).enumerate().map(|(i, e)| {
-            let source = self.project.iter().flat_map(|q| &q.sources).find(|s| s.id == e.source);
-            let title = source.map_or_else(|| format!("{} (new source)", e.source), |s| s.title.clone());
-            let place = if e.place.is_empty() { title } else { format!("{title}, {}", e.place) };
-            let web = e.url.starts_with("http").then(|| {
-                let url = e.url.clone();
-                let open = div().id(SharedString::from(format!("evidence {number} {i}"))).cursor_pointer();
-                open.text_color(link).child("Open the page").on_click(move |_, _, cx| cx.open_url(&url))
-            });
-            let quote = (!e.quote.is_empty()).then(|| div().italic().child(format!("“{}”", e.quote)));
-            let about = match e.text.as_str() {
-                "" => format!("{}: {place}", proposals::label(&e.fact)),
-                text => format!("{}: {}. {place}", e.fact, text.trim_end_matches('.')),
-            };
-            div().pl_3().border_l_2().border_color(border).child(about).children(quote).children(web)
-        });
-        let evidence: Vec<_> = if decided { Vec::new() } else { evidence.collect() };
-        let bare = !decided && p.evidence.is_empty() && !p.facts.is_empty();
-        let verify = p.verify.then(|| {
-            let icon = Icon::new(IconName::BadgeCheck).text_color(cx.theme().primary);
-            div().h_flex().gap_1().child(icon).child("Adds the verified badge")
-        });
-        let buttons = match p.state {
-            State::Waiting => {
-                let accept = Button::new(id("accept")).primary().small().label("Accept");
-                let reject = Button::new(id("reject")).small().label("Reject");
-                Some(
-                    div()
-                        .child(accept.on_click(cx.listener(move |app, _, window, cx| {
-                            app.decide(number, proposals::accept, window, cx);
-                        })))
-                        .child(reject.on_click(cx.listener(move |app, _, window, cx| {
-                            app.decide(number, proposals::reject, window, cx);
-                        }))),
-                )
-            }
-            State::Accepted => {
-                let undo = Button::new(id("undo")).small().ghost().label("Undo").icon(Icon::new(IconName::Undo2));
-                Some(div().child(undo.on_click(cx.listener(move |app, _, window, cx| {
-                    app.decide(number, proposals::undo, window, cx);
-                }))))
-            }
-            _ => None,
-        };
-        let reason = with_living(&p.reason, self.people()).replace("[[", "").replace("]]", "");
-        div()
-            .v_flex()
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(border)
-            .when(decided, |card| card.opacity(0.75))
             .child(
                 div()
                     .h_flex()
-                    .justify_between()
+                    .flex_wrap()
                     .gap_2()
-                    .child(title.min_w_0())
-                    .child(div().flex_none().text_size(px(13.0)).text_color(muted).child(state)),
+                    .children(living)
+                    .child(div().flex_1())
+                    .children(attach)
+                    .children(fresh),
             )
-            .children(rows)
-            .children(verify)
-            .when(!decided, |card| card.child(div().text_color(muted).child(reason)))
-            .children(evidence)
-            .when(bare, |card| card.child(div().text_color(cx.theme().warning).child("No source is given for this.")))
-            .children(buttons.map(|buttons| buttons.h_flex().gap_2()))
-            .into_any_element()
     }
 }
 
@@ -1292,12 +1118,7 @@ fn question(
     cx: &Context<App>,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    div()
-        .v_flex()
-        .gap_2()
-        .p_4()
-        .rounded_lg()
-        .border_1()
+    card(cx)
         .border_color(theme.primary)
         .child(div().font_weight(FontWeight::BOLD).child(title))
         .child(div().text_color(theme.muted_foreground).child(text))
@@ -1309,59 +1130,8 @@ mod tests {
     use super::*;
     use crate::app::tests::Test;
     use crate::import;
-    use crate::proposals::{Evidence, Fact};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{FileDropEvent, PlatformInput, TestAppContext};
-
-    #[gpui_kit::test]
-    async fn decide_about_a_proposal(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let tree = dir.path();
-        import::import(tree, Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
-        let path = tree.join("people/Thomas Oakley (1921).md");
-        let before = fs::read_to_string(&path).unwrap();
-        let source = crate::project::open(tree).unwrap().sources[0].id.clone();
-        let evidence = Evidence { fact: "born".into(), source, quote: "3 Feb".into(), ..Default::default() };
-        let fact = Fact { key: "born".into(), old: "2 FEB 1921".into(), new: "3 FEB 1921".into() };
-        let proposal = Proposal {
-            person: "Thomas Oakley (1921)".into(),
-            facts: vec![fact],
-            evidence: vec![evidence],
-            verify: true,
-            ..Default::default()
-        };
-        for _ in 0..2 {
-            proposals::add(tree, &proposal).unwrap();
-        }
-        let mut test = Test::start(tree, cx).await;
-        let app = test.app.clone();
-        test.act(|window, cx| window.click("Research", cx));
-        test.act(|window, _| assert!(window.try_find("task 0").is_none(), "not signed in"));
-        test.act(|_, cx| {
-            app.update(cx, |app, cx| {
-                app.agent.status = Status::Ready;
-                cx.notify();
-            })
-        });
-        test.act(|window, _| window.find("task 0"));
-        test.act(|window, cx| window.click("accept 1", cx));
-        let verified = |test: &mut Test| {
-            test.app
-                .read_with(&test.cx, |app, _| app.people().iter().any(|p| p.id == "Thomas Oakley (1921)" && p.verified))
-        };
-        assert!(verified(&mut test));
-        assert!(fs::read_to_string(&path).unwrap().contains("born: 3 FEB 1921\n"));
-        test.act(|window, cx| window.click("accept 2", cx)); // out of date by now
-        test.act(|window, cx| window.click("reject 2", cx));
-        test.act(|window, _| assert!(window.try_find("reject 2").is_none()));
-
-        test.act(|window, cx| window.click("proposed 1", cx));
-        test.act(|window, _| window.find("is-verified"));
-        test.act(|window, cx| window.click("Research", cx));
-        test.act(|window, cx| window.click("undo 1", cx));
-        assert!(!verified(&mut test));
-        assert_eq!(fs::read_to_string(&path).unwrap(), before);
-    }
 
     /// The answer of a stopped question is not heard, and the chat is there after a restart
     #[gpui_kit::test]

@@ -601,7 +601,7 @@ impl Server {
 }
 
 fn is_tree(path: &Path) -> bool {
-    path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("ged") || ending.eq_ignore_ascii_case("gdz"))
+    matches!(&*project::ending(path), "ged" | "gdz")
 }
 
 /// The tools for a tree that is not in Heartwood
