@@ -11,6 +11,7 @@ mod convert;
 mod dates;
 mod decide;
 mod describe;
+mod export;
 mod extension;
 mod form;
 mod gedcom;

@@ -769,7 +769,7 @@ fn write_note(tree: &Path, title: &str, text: &str) -> Result<String, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     let name = project::file_name(&format!("{} {title}", crate::dates::today()));
     let path = project::numbered(&name).map(|name| dir.join(name + ".md")).find(|path| !path.exists()).unwrap();
-    project::write(&path, &format!("{}\n", text.trim()))?;
+    project::write(&path, format!("{}\n", text.trim()))?;
     Ok("Kept.".into())
 }
 

@@ -1,8 +1,8 @@
-//! GEDCOM 5.5, 5.5.1 and 7.0 reader.
+//! GEDCOM 5.5, 5.5.1 and 7.0 reader and writer.
 //!
 //! `parse_tree` keeps every line of the file as a tree of nodes, whatever the tag, so nothing is
-//! lost on the way to the Markdown files. `parse` picks out what the family tree itself needs:
-//! names, dates and who is related to whom.
+//! lost on the way to the Markdown files, and `write` makes a file of the nodes again. `read` picks out
+//! what the family tree itself needs: names, dates and who is related to whom.
 
 use encoding_rs::Encoding;
 use regex::Regex;
@@ -27,6 +27,19 @@ pub struct Node {
 }
 
 impl Node {
+    pub fn new(tag: &str, value: &str) -> Self {
+        Node { tag: tag.into(), value: some(value.into()), ..Default::default() }
+    }
+    pub fn link(tag: &str, id: &str) -> Self {
+        Node { tag: tag.into(), ptr: Some(id.into()), ..Default::default() }
+    }
+    pub fn with(mut self, child: Node) -> Self {
+        self.children.push(child);
+        self
+    }
+    pub fn links_to(&self, tag: &str, id: &str) -> bool {
+        self.tag == tag && self.ptr.as_deref() == Some(id)
+    }
     pub fn child(&self, tag: &str) -> Option<&Node> {
         self.children.iter().find(|c| c.tag == tag)
     }
@@ -91,6 +104,17 @@ pub struct Gedcom {
 
 pub fn clean(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// An id that no record has yet: "I1", "I2", ...
+pub fn new_id(prefix: &str, used: &mut HashSet<String>) -> String {
+    let id = (used.len()..).map(|n| format!("{prefix}{n}")).find(|id| !used.contains(id)).unwrap();
+    used.insert(id.clone());
+    id
+}
+
+pub fn ids(records: &[Node]) -> HashSet<String> {
+    records.iter().filter_map(|r| r.xref.clone()).collect()
 }
 
 fn some(text: String) -> Option<String> {
@@ -180,7 +204,7 @@ fn without_skipped(nodes: Vec<Node>) -> Vec<Node> {
 }
 
 /// Given names, surname and suffix
-fn read_name(n: &Node) -> [String; 3] {
+pub fn read_name(n: &Node) -> [String; 3] {
     let value = n.value.as_deref().unwrap_or_default();
     let mut parts = value.split('/').map(clean);
     let mut part = || parts.next().unwrap_or_default();
@@ -191,7 +215,7 @@ fn read_name(n: &Node) -> [String; 3] {
     [some(given).unwrap_or(before), some(surname).unwrap_or(slashed), suffix]
 }
 
-fn read_person(id: String, node: Node) -> Person {
+pub fn read_person(id: String, node: Node) -> Person {
     let names: Vec<&Node> = node.all("NAME").collect();
     // several BIRT or DEAT: the first one is the preferred one
     let fact = |tag, part| node.all(tag).map(|e| e.child_text(part)).find(|t| !t.is_empty());
@@ -234,9 +258,29 @@ fn family_rank(link: Option<&Node>) -> u32 {
         }
 }
 
+#[cfg(test)]
 pub fn parse(text: &str) -> Gedcom {
+    read(records(text))
+}
+
+/// What is imported of a file. Everyone has an id, and the header says UTF-8, as `write` writes.
+pub fn records(text: &str) -> Vec<Node> {
+    let mut records = without_skipped(parse_tree(text));
+    let mut used = ids(&records);
+    for r in &mut records {
+        if r.xref.is_none() && ["INDI", "FAM"].contains(&r.tag.as_str()) {
+            r.xref = Some(new_id(&r.tag[..1], &mut used));
+        }
+        if let Some(charset) = r.children.iter_mut().find(|c| r.tag == "HEAD" && c.tag == "CHAR") {
+            *charset = Node::new("CHAR", "UTF-8");
+        }
+    }
+    records
+}
+
+pub fn read(records: Vec<Node>) -> Gedcom {
     let mut g = Gedcom::default();
-    for (i, node) in without_skipped(parse_tree(text)).into_iter().enumerate() {
+    for (i, node) in records.into_iter().enumerate() {
         let id = node.xref.clone().unwrap_or_else(|| format!("anonymous {i}"));
         let pointers = |tag| node.all(tag).filter_map(|c| c.ptr.clone());
         match node.tag.as_str() {
@@ -288,6 +332,71 @@ pub fn parse(text: &str) -> Gedcom {
         }
     }
     g
+}
+
+// ---------- writing ----------
+
+pub fn is_version_7(records: &[Node]) -> bool {
+    let version = records.first().and_then(|head| head.child("GEDC")?.child("VERS"));
+    version.is_some_and(|v| v.text().starts_with('7'))
+}
+
+/// A file that `parse_tree` reads as these same records
+pub fn write(records: &[Node]) -> String {
+    let v7 = is_version_7(records);
+    let mut out = String::new();
+    records.iter().for_each(|r| write_node(r, 0, v7, &mut out));
+    out + "0 TRLR\n"
+}
+
+fn write_node(n: &Node, level: usize, v7: bool, out: &mut String) {
+    let id = n.xref.as_ref().map(|id| format!("@{id}@ ")).unwrap_or_default();
+    *out += &format!("{level} {id}{}", n.tag);
+    if let Some(ptr) = &n.ptr {
+        *out += &format!(" @{ptr}@");
+    }
+    for (i, line) in n.value.as_deref().unwrap_or_default().split('\n').enumerate() {
+        if i > 0 {
+            *out += &format!("\n{} CONT", level + 1);
+        }
+        for (j, part) in parts(line, v7).into_iter().enumerate() {
+            // a text can go on behind a pointer in a damaged file
+            if j > 0 || (i == 0 && n.ptr.is_some()) {
+                *out += &format!("\n{} CONC", level + 1);
+            }
+            *out += " ";
+            *out += &escape(part, v7);
+        }
+    }
+    *out += "\n";
+    n.children.iter().for_each(|c| write_node(c, level + 1, v7, out));
+}
+
+/// Up to version 5.5.1 a line has at most 255 characters. It is cut inside a word, as many programs drop
+/// spaces at the ends of lines.
+fn parts(mut line: &str, v7: bool) -> Vec<&str> {
+    const LONGEST: usize = 200;
+    let mut parts = Vec::new();
+    while let Some((end, _)) = line.char_indices().nth(LONGEST).filter(|_| !v7) {
+        let in_word = |at: &usize| {
+            let (before, after) = line.split_at(*at);
+            !before.ends_with([' ', '\t', '@']) && !after.starts_with([' ', '\t', '@'])
+        };
+        let cut = line[..end].char_indices().map(|(at, _)| at).skip(1).filter(in_word).last().unwrap_or(end);
+        parts.push(&line[..cut]);
+        line = &line[cut..];
+    }
+    parts.extend(Some(line).filter(|line| !line.is_empty()));
+    parts
+}
+
+/// "@" is written twice: in version 7 at the start of a line only, before that everywhere but in "@#DJULIAN@"
+fn escape(text: &str, v7: bool) -> String {
+    static AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@#[^@]+@|@").unwrap());
+    if v7 {
+        return if text.starts_with('@') { format!("@{text}") } else { text.into() };
+    }
+    AT.replace_all(text, |m: &regex::Captures| if m[0].len() == 1 { "@@".into() } else { m[0].to_string() }).into()
 }
 
 // ---------- character sets ----------

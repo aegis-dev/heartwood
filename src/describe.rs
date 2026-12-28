@@ -2,9 +2,9 @@
 //! itself, so a field nobody has thought of still shows up, under its tag name.
 
 use crate::gedcom::{Family, Gedcom, Node, Person, clean};
-use crate::{dates, import, project};
+use crate::{dates, project};
 use regex::{Captures, Regex};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 type Labels = LazyLock<HashMap<&'static str, &'static str>>;
@@ -172,25 +172,22 @@ pub struct Describer<'a> {
     /// GEDCOM id of each person -> name of their file
     files: &'a HashMap<String, String>,
     /// The same for sources
-    sources: HashMap<&'a str, String>,
+    sources: &'a HashMap<String, String>,
     gedcom: &'a Gedcom,
 }
 
-/// A source's file name, its properties and its text
-type SourceFile<'a> = (&'a str, Vec<(&'static str, String)>, String);
+/// A source's id in the GEDCOM file, its properties and its text
+pub type SourceFile<'a> = (&'a str, Vec<(&'static str, String)>, String);
 
-fn source_title(source: &Node) -> String {
+pub fn source_title(source: &Node) -> String {
     let title = ["TITL", "ABBR", "TEXT"].iter().find_map(|t| source.child(t)?.value.as_deref());
     clean(&plain_text(title.unwrap_or("Untitled source")))
 }
 
 impl<'a> Describer<'a> {
-    pub fn new(gedcom: &'a Gedcom, files: &'a HashMap<String, String>, taken: &mut HashSet<String>) -> Self {
+    pub fn new(gedcom: &'a Gedcom, files: &'a HashMap<String, String>, sources: &'a HashMap<String, String>) -> Self {
         let nodes = gedcom.others.iter().chain(gedcom.families.iter().map(|f| &f.node));
         let records = nodes.filter_map(|n| Some((n.xref.as_deref()?, n))).collect();
-        let sources = gedcom.others.iter().filter(|r| r.tag == "SOUR");
-        let mut name = |r: &Node| import::unique(&project::file_name(&source_title(r)), taken);
-        let sources = sources.filter_map(|r| Some((r.xref.as_deref()?, name(r)))).collect();
         Describer { records, files, sources, gedcom }
     }
 
@@ -311,7 +308,11 @@ impl<'a> Describer<'a> {
         for f in about.iter().filter(|c| c.tag == "FILE") {
             let own_title = f.child("TITL").map(Node::text).unwrap_or_else(|| title.clone());
             let shown = match &f.file {
-                Some(path) => format!("![{}](<../{path}>)", escape(&own_title)),
+                Some(path) if project::is_picture(path.as_ref()) => format!("![{}](<../{path}>)", escape(&own_title)),
+                Some(path) => {
+                    let title = if own_title.is_empty() { path } else { &own_title };
+                    format!("[{}](<../{path}>)", escape(title))
+                }
                 None => join([escape(&own_title), self.value(f)], ": "),
             };
             out += &bullet(name, &shown, &self.list(f.children.iter().filter(|c| c.tag != "TITL"), depth + 1));
@@ -434,7 +435,7 @@ impl<'a> Describer<'a> {
     pub fn sources(&self) -> Vec<SourceFile<'_>> {
         let mut out = Vec::new();
         for r in &self.gedcom.others {
-            let Some(name) = r.xref.as_deref().and_then(|x| self.sources.get(x)) else { continue };
+            let Some(id) = r.xref.as_deref().filter(|x| self.sources.contains_key(*x)) else { continue };
             let mut front = vec![("title", source_title(r))];
             let mut shown: Vec<&Node> = r.child("TITL").into_iter().collect();
             let repository = |n: &Node| self.target(n).and_then(|r| r.child("NAME")).map(Node::text);
@@ -448,7 +449,7 @@ impl<'a> Describer<'a> {
             }
             let rest =
                 r.children.iter().filter(|c| !shown.iter().any(|s| std::ptr::eq(*s, *c) && s.children.is_empty()));
-            out.push((name.as_str(), front, join([self.value(r), self.list(rest, 0)], "\n\n")));
+            out.push((id, front, join([self.value(r), self.list(rest, 0)], "\n\n")));
         }
         out
     }

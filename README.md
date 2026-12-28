@@ -38,10 +38,24 @@ The first build takes some minutes. The program is the single file `target/relea
 ## Start a tree
 
 Choose "New project" in the menu, then add the first person or import a GEDCOM file (`.ged`, or `.gdz` with pictures; versions 5.5 to 7.0).
-Email addresses, record ids and change dates are left out of the import. Everything else in
-the file ends up in the Markdown.
+Email addresses are left out of the import. Everything else in the file ends up in the Markdown, except record ids and
+change dates, which stay in `Imported.ged`.
 
-There is no export back to GEDCOM, so keep the original file.
+## Export a tree
+
+"Export GEDCOM" in the menu writes a file that other programs can import. What you did not touch goes out as it came in,
+because the import keeps the records of the original file, without email addresses, in `Imported.ged` in the project. Leave
+that file there.
+
+- Names, dates, places and relations go out as they are in the tree now. Texts that you or Claude added go out as notes,
+  with links to their sources.
+- An imported event whose text you rewrote or deleted, such as an occupation, goes out as it was imported, and your new
+  text as a note beside it.
+- Pictures and documents go along if the name you choose ends in `.gdz`. Few programs read that, so the usual `.ged` has
+  only their names.
+- `resources/`, `research/` and `.trash/` stay out.
+- For a tree that was imported before Heartwood could export, put the original file into the project as `Imported.ged`.
+  This works as long as you have not renamed the files of people and sources.
 
 ## Change a tree
 
@@ -166,6 +180,7 @@ my-family/
   resources/Genmetrika.md      one file per place to search
   media/Jonas Petraitis.jpg    pictures and documents
   About.md                     everything else that belongs to no one person
+  Imported.ged                 the records of the GEDCOM file that was imported, for the export
   research/                    what Claude looked for
   .trash/                      people who were removed
 ```
@@ -197,6 +212,7 @@ Anything you like, in Markdown, with links to [[Marija Jonaitė|his wife]].
 - All properties are optional. The others are `married_name`, `deathplace` and `deceased: true` for
   someone whose date of death is not known, and `verified: 2026-12-27` for the day the facts were checked. `sex` is `M`, `F`, `X` or `U`.
 - Dates are best written as in GEDCOM (`4 MAY 1985`, `ABT 1902`, `BET 1890 AND 1899`) or as `1985-05-04`.
+- `gedcom`, in people and sources, is the record in `Imported.ged` that the file came from.
 - Your own properties are left alone.
 
 A source:
