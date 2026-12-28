@@ -1,0 +1,121 @@
+# Tests and builds Heartwood for Windows, macOS and Linux. Started by hand: Actions > Release > Run workflow.
+# From main it also makes a draft release with the version in Cargo.toml. Nobody else sees a draft until it is published.
+name: Release
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/project-thread-8t94qt] # TRIAL
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  LINUX_PACKAGES: libxkbcommon-x11-dev libwayland-dev libfontconfig-dev
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - run: cargo test --locked
+
+  # what the licenses of the libraries ask for: their texts, next to the program
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo install cargo-about@0.9.3 --locked --features cli
+      - run: |
+          cargo about generate --locked --fail -c .github/licenses.toml .github/licenses.hbs -o LICENSES.txt
+          { printf '\n%80s\nThe font Source Sans 3:\n\n' '' | tr ' ' '='; cat fonts/LICENSE; } >> LICENSES.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licenses
+          path: LICENSES.txt
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64, targets: x86_64-pc-windows-msvc }
+          - { os: macos-latest, name: macos, targets: aarch64-apple-darwin x86_64-apple-darwin }
+          # an old Ubuntu, because the program needs the C library of the system it was built on or a later one
+          - { os: ubuntu-22.04, name: linux-x64, targets: x86_64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - run: |
+          rustup target add ${{ matrix.targets }}
+          cargo build --release --locked $(printf -- '--target %s ' ${{ matrix.targets }})
+          mkdir package
+      - if: runner.os == 'Windows'
+        run: cp target/*/release/heartwood.exe package/Heartwood.exe
+      - if: runner.os == 'Linux'
+        run: cp target/*/release/heartwood package/
+      - if: runner.os == 'macOS' # one program for both kinds of Mac
+        run: |
+          app=package/Heartwood.app/Contents
+          mkdir -p $app/MacOS $app/Resources
+          version=$(cargo pkgid | sed 's/.*[#@]//')
+          sed "s/VERSION/$version/" macos/Info.plist > $app/Info.plist
+          cp icons/icon.icns $app/Resources/
+          lipo -create target/*/release/heartwood -output $app/MacOS/heartwood
+          codesign --force --sign - package/Heartwood.app # signed by nobody, but a Mac runs nothing without it
+          codesign --verify --strict package/Heartwood.app
+      # a tar keeps the program executable
+      - run: tar -cf package.tar -C package .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: package.tar
+
+  package:
+    needs: [test, licenses, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: parts
+      - run: |
+          version=$(cargo pkgid | sed 's/.*[#@]//')
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          mkdir files
+          for name in windows-x64 macos linux-x64; do
+            folder=Heartwood-$version-$name
+            mkdir $folder
+            tar -xf parts/$name/package.tar -C $folder
+            cp parts/licenses/LICENSES.txt $folder/
+            if [ -f LICENSE ]; then cp LICENSE $folder/LICENSE.txt; fi
+          done
+          tar -czf files/Heartwood-$version-linux-x64.tar.gz Heartwood-$version-linux-x64
+          zip -qr files/Heartwood-$version-windows-x64.zip Heartwood-$version-windows-x64
+          zip -qr files/Heartwood-$version-macos.zip Heartwood-$version-macos
+          cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: files/
+      - if: github.ref == 'refs/heads/main'
+        run: |
+          case $(gh release view "v$VERSION" --json isDraft --jq .isDraft || echo none) in
+            true) gh release delete "v$VERSION" --yes ;; # an earlier draft
+            false) echo "::error::$VERSION is already released. Raise the version in Cargo.toml."; exit 1 ;;
+          esac
+          gh release create "v$VERSION" files/* --draft --target "$GITHUB_SHA" --title "Heartwood $VERSION" --generate-notes
