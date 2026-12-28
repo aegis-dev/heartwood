@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" stroke-linejoin="round">
+  <path d="M141 8L222 72L121 104Z" fill="#ffd05f" stroke="#ffd05f"/>
+  <path d="M141 8L121 104L65 46Z" fill="#ffe39a" stroke="#ffe39a"/>
+  <path d="M65 46L121 104L23 122Z" fill="#ffbe45" stroke="#ffbe45"/>
+  <path d="M222 72L153 168L121 104Z" fill="#f9a826" stroke="#f9a826"/>
+  <path d="M222 72L233 160L153 168Z" fill="#e88410" stroke="#e88410"/>
+  <path d="M233 160L153 248L153 168Z" fill="#b9540a" stroke="#b9540a"/>
+  <path d="M153 168L153 248L54 214Z" fill="#cf6a0c" stroke="#cf6a0c"/>
+  <path d="M121 104L153 168L54 214Z" fill="#f08f17" stroke="#f08f17"/>
+  <path d="M23 122L121 104L54 214Z" fill="#f7a01f" stroke="#f7a01f"/>
+</svg>
