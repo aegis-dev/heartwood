@@ -106,6 +106,40 @@ pub fn is_picture(path: &Path) -> bool {
     IMAGE_TYPES.contains(&&*ending(path))
 }
 
+/// A file with all of its properties as text, also those that the app does not know
+pub struct Document {
+    pub id: String,
+    pub properties: Vec<(String, String)>,
+    pub body: String,
+}
+
+impl Document {
+    pub fn property(&self, key: &str) -> Option<&str> {
+        self.properties.iter().find(|(known, _)| known == key).map(|(_, value)| value.as_str())
+    }
+}
+
+/// Every file of a folder, in the order of `Project::people`. An error if one of them can't be read.
+pub fn documents(dir: &Path, folder: &str) -> Result<Vec<Document>, String> {
+    fn text(value: &Yaml) -> String {
+        match value {
+            Yaml::Array(items) => items.iter().map(text).collect::<Vec<_>>().join(", "),
+            Yaml::Hash(items) => {
+                items.iter().map(|(k, v)| format!("{}: {}", text(k), text(v))).collect::<Vec<_>>().join(", ")
+            }
+            _ => text_of(value).unwrap_or_default(),
+        }
+    }
+    let load = |path: PathBuf| {
+        let file = normalise(&read(&path)?);
+        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let yaml = properties(&file).map_err(|e| format!("{id}.md: {e}"))?;
+        let properties = yaml.into_hash().unwrap_or_default().iter().map(|(k, v)| (text(k), text(v))).collect();
+        Ok(Document { id, properties, body: split(&file).1.to_string() })
+    };
+    markdown_files(&dir.join(folder)).into_iter().map(load).collect()
+}
+
 fn markdown_files(dir: &Path) -> Vec<PathBuf> {
     let entries = fs::read_dir(dir).into_iter().flatten().flatten();
     let mut files: Vec<PathBuf> = entries
@@ -232,7 +266,7 @@ fn loops(people: &[Person]) -> Vec<usize> {
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]\n]+)\]\]").unwrap());
 
 /// What the links in a text refer to
-fn linked(text: &str) -> impl Iterator<Item = String> {
+pub fn linked(text: &str) -> impl Iterator<Item = String> {
     LINK.captures_iter(text).map(|link| link_target(&link[1]).to_string())
 }
 
@@ -344,9 +378,9 @@ fn load(front: &str) -> Result<Yaml, String> {
 }
 
 /// Properties that hold one text each
-const PERSON_TEXTS: [&str; 10] =
+pub const PERSON_TEXTS: [&str; 10] =
     ["name", "married_name", "sex", "born", "birthplace", "died", "deathplace", "deceased", "verified", "photo"];
-const SOURCE_TEXTS: [&str; 6] = ["title", "author", "published", "repository", "url", "file"];
+pub const SOURCE_TEXTS: [&str; 6] = ["title", "author", "published", "repository", "url", "file"];
 const RESOURCE_TEXTS: [&str; 4] = ["title", "url", "covers", "login"];
 
 fn text_of(value: &Yaml) -> Option<String> {
@@ -636,7 +670,7 @@ fn with_old_lines(old: &str, new: &str) -> String {
 }
 
 /// Written next to the file and moved, so that a crash or a sync never sees half a file
-pub fn write(path: &Path, text: &str) -> Result<(), String> {
+pub fn write(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
     let temporary = path.with_file_name(format!(".{}.tmp", path.file_stem().unwrap_or_default().to_string_lossy()));
     fs::write(&temporary, text)
         .and_then(|()| fs::rename(&temporary, path))
@@ -854,7 +888,8 @@ mod tests {
         let project = open(&project_dir).unwrap();
         assert_eq!(person(&project, "Ann Reed").photo.as_deref(), Some("media/my face.jpg"));
         assert_eq!(fs::read(project_dir.join("media/my face.jpg")).unwrap(), b"picture");
-        assert_eq!(fs::read_dir(project_dir.join("media")).unwrap().count(), 1);
+        assert_eq!(fs::read(project_dir.join("media/page.html")).unwrap(), b"page");
+        assert!(text(&project_dir, "Ann Reed").contains("[media/page.html](<../media/page.html>)"));
     }
 
     #[test]

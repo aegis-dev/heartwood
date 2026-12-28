@@ -1,6 +1,6 @@
 //! Turns a GEDCOM file into the Markdown files of a new project.
 
-use crate::describe::Describer;
+use crate::describe::{self, Describer};
 use crate::gedcom::{self, Gedcom, Node, Person};
 use crate::project::{self, PEOPLE, SOURCES, file_name};
 use regex::Regex;
@@ -10,6 +10,9 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::LazyLock;
 use zip::ZipArchive;
+
+/// What was imported, kept in the project so that an export has every detail of it
+pub const IMPORTED: &str = "Imported.ged";
 
 const MAX_UNPACKED: u64 = 500 * 1024 * 1024; // stops a small file from unpacking to fill the disk
 
@@ -45,7 +48,7 @@ fn convert(bytes: &[u8]) -> Result<Files, String> {
         false => None,
     };
     let mut budget = MAX_UNPACKED;
-    let mut g = match &mut archive {
+    let mut records = match &mut archive {
         Some(zip) => {
             let name = zip
                 .file_names()
@@ -53,25 +56,30 @@ fn convert(bytes: &[u8]) -> Result<Files, String> {
                 .filter(|n| n.to_lowercase().ends_with(".ged"))
                 .min_by_key(|n| n != "gedcom.ged");
             let name = name.ok_or("No GEDCOM file found in the archive")?.to_string();
-            gedcom::parse(&gedcom::decode(&unpack(zip, &name, &mut budget)?))
+            gedcom::records(&gedcom::decode(&unpack(zip, &name, &mut budget)?))
         }
-        None => gedcom::parse(&gedcom::decode(bytes)),
+        None => gedcom::records(&gedcom::decode(bytes)),
     };
-    if g.persons.is_empty() {
+    if !records.iter().any(|r| r.tag == "INDI") {
         return Err("No people found in this file. Is it a GEDCOM file?".into());
     }
     if let Some(zip) = &mut archive {
-        unpack_pictures(&mut g, zip, &mut budget, &mut files)?;
+        unpack_media(&mut records, zip, &mut budget, &mut files)?;
     }
+    files.push((IMPORTED.into(), gedcom::write(&records).into_bytes()));
+    let g = gedcom::read(records);
 
     let mut taken = HashSet::new();
     let names = file_names(&g.persons, &mut taken);
-    let describer = Describer::new(&g, &names, &mut taken);
+    let sources = source_names(&g, &mut taken);
+    let describer = Describer::new(&g, &names, &sources);
     for p in &g.persons {
         let text = front_matter(p, &g, &names) + "\n" + &describer.person(p);
         files.push((format!("{PEOPLE}/{}.md", names[&p.id]), (text.trim_end().to_string() + "\n").into_bytes()));
     }
-    for (name, front, text) in describer.sources() {
+    for (id, mut front, text) in describer.sources() {
+        front.push(("gedcom", id.into()));
+        let name = &sources[id];
         let front: String = front.iter().map(|(key, value)| format!("{key}: {}\n", project::scalar(value))).collect();
         let text = format!("---\n{front}---\n\n{text}").trim_end().to_string() + "\n";
         files.push((format!("{SOURCES}/{name}.md"), text.into_bytes()));
@@ -89,9 +97,9 @@ fn unpack(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str, budget: &mut u64) -> 
     Ok(out)
 }
 
-/// Pictures go to media/. Other media stay listed by name.
-fn unpack_pictures(
-    g: &mut Gedcom,
+/// Pictures and documents go to media/
+fn unpack_media(
+    records: &mut [Node],
     zip: &mut ZipArchive<Cursor<&[u8]>>,
     budget: &mut u64,
     files: &mut Files,
@@ -105,19 +113,21 @@ fn unpack_pictures(
     let entries: HashSet<String> = zip.file_names().flatten().map(String::from).collect();
     let mut found: HashMap<String, String> = HashMap::new(); // entry -> path in the project
     let mut taken = HashSet::new();
-    let people = g.persons.iter_mut().map(|p| &mut p.node);
-    let records = people.chain(g.families.iter_mut().map(|f| &mut f.node)).chain(&mut g.others);
+    let v7 = gedcom::is_version_7(records);
     for record in records {
         each_file(record, &mut |n| {
             let Some(value) = &n.value else { return };
             let plain = percent_decode(value.trim_start_matches("file:").trim_start_matches('/'));
             let Some(entry) = [value, &plain].into_iter().find(|e| entries.contains(*e)) else { return };
             let path = Path::new(entry);
-            let Some(stem) = path.file_stem().filter(|_| project::is_picture(path)) else { return };
-            let ext = project::ending(path);
-            let path = found
-                .entry(entry.clone())
-                .or_insert_with(|| format!("media/{}.{ext}", unique(&file_name(&stem.to_string_lossy()), &mut taken)));
+            let Some(stem) = path.file_stem().filter(|_| !entry.ends_with('/')) else { return };
+            let ending = match project::ending(path) {
+                none if none.is_empty() => none,
+                ending => format!(".{}", file_name(&ending)),
+            };
+            let name = || format!("media/{}{ending}", unique(&file_name(&stem.to_string_lossy()), &mut taken));
+            let path = found.entry(entry.clone()).or_insert_with(name);
+            n.value = Some(if v7 { path.replace('%', "%25").replace(' ', "%20") } else { path.clone() });
             n.file = Some(path.clone());
         });
     }
@@ -141,9 +151,9 @@ pub fn percent_decode(text: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
-fn portrait(p: &Person, g: &Gedcom) -> Option<String> {
+pub fn portrait(p: &Person, g: &Gedcom) -> Option<String> {
     fn picture(n: &Node) -> Option<String> {
-        n.file.clone().or_else(|| n.children.iter().find_map(picture))
+        n.file.clone().filter(|file| project::is_picture(file.as_ref())).or_else(|| n.children.iter().find_map(picture))
     }
     p.node.all("OBJE").find_map(|o| match &o.ptr {
         Some(id) => g.others.iter().find(|r| r.xref.as_ref() == Some(id)).and_then(picture),
@@ -161,7 +171,7 @@ pub fn unique(name: &str, taken: &mut HashSet<String>) -> String {
 }
 
 /// GEDCOM id -> file name without ".md". People of the same name are told apart by birth year.
-fn file_names(persons: &[Person], taken: &mut HashSet<String>) -> HashMap<String, String> {
+pub fn file_names(persons: &[Person], taken: &mut HashSet<String>) -> HashMap<String, String> {
     static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{4}\b").unwrap());
     let mut count: HashMap<String, u32> = HashMap::new();
     for p in persons {
@@ -176,6 +186,13 @@ fn file_names(persons: &[Person], taken: &mut HashSet<String>) -> HashMap<String
         }
     };
     persons.iter().map(|p| (p.id.clone(), name(p))).collect()
+}
+
+/// The same for sources
+pub fn source_names(g: &Gedcom, taken: &mut HashSet<String>) -> HashMap<String, String> {
+    let sources = g.others.iter().filter(|r| r.tag == "SOUR");
+    let mut name = |r: &Node| unique(&file_name(&describe::source_title(r)), taken);
+    sources.filter_map(|r| Some((r.xref.clone()?, name(r)))).collect()
 }
 
 // ---------- front matter ----------
@@ -209,7 +226,7 @@ fn front_matter(p: &Person, g: &Gedcom, names: &HashMap<String, String>) -> Stri
             out += &format!("{key}:\n{links}");
         }
     }
-    out + "---\n"
+    out + &format!("gedcom: {}\n---\n", project::scalar(&p.id))
 }
 
 /// Copies a file into media/, named after what it belongs to

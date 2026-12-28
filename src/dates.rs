@@ -80,6 +80,36 @@ pub fn year_of(date: &str) -> Option<i32> {
     })
 }
 
+/// A date as GEDCOM wants it, None if it is written in some other way: "1985-05-04" -> "4 MAY 1985"
+pub fn gedcom(date: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    static ISO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})-(\d\d)(?:-(\d\d))?$").unwrap());
+    static VALID: LazyLock<Regex> = LazyLock::new(|| {
+        let months = "TSH|CSH|KSL|TVT|SHV|ADR|ADS|NSN|IYR|SVN|TMZ|AAV|ELL|\
+                      VEND|BRUM|FRIM|NIVO|PLUV|VENT|GERM|FLOR|PRAI|MESS|THER|FRUC|COMP";
+        let day = format!(
+            r"(?:@#D[A-Z ]+@ |(?:GREGORIAN|JULIAN|HEBREW|FRENCH_R) )?(?:(?:\d{{1,2}} )?(?:{}|{months}) )?\d{{1,4}}(?:/\d\d)?(?: ?B\.?C\.?E?)?",
+            MONTHS.join("|")
+        );
+        let forms = [
+            format!("(?:(?:ABT|CAL|EST|BEF|AFT|FROM|TO) )?{day}"),
+            format!("BET {day} AND {day}"),
+            format!("FROM {day} TO {day}"),
+            format!(r"INT {day} \(.*\)"),
+            r"\(.*\)".into(),
+        ];
+        Regex::new(&format!("^(?:{})$", forms.join("|"))).unwrap()
+    });
+    if let Some(m) = ISO.captures(date) {
+        let month = MONTHS.get(m[2].parse::<usize>().ok()?.checked_sub(1)?)?;
+        let day = m.get(3).map_or(String::new(), |day| format!("{} ", day.as_str().trim_start_matches('0')));
+        return Some(format!("{day}{month} {}", &m[1]));
+    }
+    // what is in brackets is kept as it is written
+    let (coded, phrase) = date.split_at(date.find('(').unwrap_or(date.len()));
+    Some(coded.to_uppercase() + phrase).filter(|date| VALID.is_match(date))
+}
+
 pub fn year_text(year: i32) -> String {
     if year < 0 { format!("{} BC", -year) } else { year.to_string() }
 }
@@ -184,6 +214,24 @@ mod tests {
         }
         assert_eq!(short_year("ABT 1902").unwrap(), "c. 1902");
         assert_eq!(short_year("44 BCE").unwrap(), "44 BC");
+    }
+
+    #[test]
+    fn dates_for_gedcom() {
+        for (date, text) in [
+            ("1985-05-04", Some("4 MAY 1985")),
+            ("1985-05", Some("MAY 1985")),
+            ("1985-13-04", None),
+            ("abt 1902", Some("ABT 1902")),
+            ("bet 4 May 1890 and 1899", Some("BET 4 MAY 1890 AND 1899")),
+            ("@#DJULIAN@ 25 DEC 1899", Some("@#DJULIAN@ 25 DEC 1899")),
+            ("INT 1900 (WWI era)", Some("INT 1900 (WWI era)")),
+            ("44 BCE", Some("44 BCE")),
+            ("about 1902", None),
+            ("May 4, 1985", None),
+        ] {
+            assert_eq!(gedcom(date).as_deref(), text, "{date}");
+        }
     }
 
     #[test]

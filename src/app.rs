@@ -10,7 +10,7 @@ use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project, found};
 use crate::relatives::Picker;
 use crate::settings::{self, Settings};
 use crate::tree::{Go, Tree, display_name, years};
-use crate::{import, preferences, theme};
+use crate::{export, import, preferences, theme};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
@@ -32,7 +32,10 @@ use std::pin::Pin;
 const TITLE_HEIGHT: Pixels = px(38.0);
 const ACTIVITY_WIDTH: Pixels = px(46.0);
 
-actions!(heartwood, [NewProject, OpenProject, NewPerson, ImportGedcom, About, OpenPreferences, Find, Exit]);
+actions!(
+    heartwood,
+    [NewProject, OpenProject, NewPerson, ImportGedcom, ExportGedcom, About, OpenPreferences, Find, Exit]
+);
 
 pub struct App {
     pub project: Option<Project>,
@@ -86,11 +89,12 @@ enum Match {
     Resource(usize),
 }
 
-#[derive(Clone, Copy)]
 pub enum Ask {
     File,
     Folder,
     NewFolder,
+    /// With the name to suggest
+    NewFile(String),
 }
 
 pub type Outcome = Result<(), String>;
@@ -397,10 +401,15 @@ impl App {
             return;
         }
         type Answer = Pin<Box<dyn Future<Output = Option<Result<PathBuf, String>>>>>;
-        let answer: Answer = if let Ask::NewFolder = ask {
+        let new = match &ask {
+            Ask::NewFolder => Some("My family"),
+            Ask::NewFile(name) => Some(name.as_str()),
+            _ => None,
+        };
+        let answer: Answer = if let Some(name) = new {
             let beside = self.dir().parent().map(Path::to_path_buf);
             let beside = beside.or_else(std::env::home_dir).unwrap_or_default();
-            let answer = cx.prompt_for_new_path(&beside, Some("My family"));
+            let answer = cx.prompt_for_new_path(&beside, Some(name));
             Box::pin(async { answer.await.ok()?.map_err(|e| e.to_string()).transpose() })
         } else {
             let directories = matches!(ask, Ask::Folder);
@@ -435,6 +444,15 @@ impl App {
 
     fn import_gedcom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.choose(Ask::File, window, cx, |app, file, window, cx| app.import(file, window, cx));
+    }
+
+    fn export_gedcom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.project.as_ref().map(|project| format!("{}.ged", project.name)) else { return };
+        self.choose(Ask::NewFile(name), window, cx, |app, file, window, cx| {
+            let done = export::export(&app.dir(), file)?;
+            window.push_notification(Notification::success(done).autohide(false), cx);
+            Ok(())
+        });
     }
 
     fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -497,6 +515,7 @@ impl Render for App {
             .on_action(cx.listener(|app, _: &OpenProject, window, cx| app.open_project(window, cx)))
             .on_action(cx.listener(|app, _: &NewPerson, window, cx| app.new_person(window, cx)))
             .on_action(cx.listener(|app, _: &ImportGedcom, window, cx| app.import_gedcom(window, cx)))
+            .on_action(cx.listener(|app, _: &ExportGedcom, window, cx| app.export_gedcom(window, cx)))
             .on_action(cx.listener(|app, _: &About, window, cx| app.about(window, cx)))
             .on_action(cx.listener(|_, _: &OpenPreferences, window, cx| preferences::open(window, cx)))
             .on_action(cx.listener(|app, _: &Find, window, cx| {
@@ -544,6 +563,7 @@ impl App {
                 .menu("New project…", Box::new(NewProject))
                 .menu("Open project…", Box::new(OpenProject))
                 .menu_with_disabled("Import GEDCOM…", Box::new(ImportGedcom), !empty)
+                .menu_with_disabled("Export GEDCOM…", Box::new(ExportGedcom), !project || empty)
                 .separator()
                 .menu_with_disabled("New person…", Box::new(NewPerson), !project)
                 .menu_with_disabled("About this tree", Box::new(About), !project)
@@ -859,6 +879,19 @@ pub mod tests {
         assert_eq!(test.inspected().unwrap().id, "Vera Holt");
         test.act(|window, cx| window.press("escape", cx));
         assert!(test.inspected().is_none());
+    }
+
+    #[gpui_kit::test]
+    async fn export_a_tree(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        import::import(dir.path(), Path::new(FAMILY)).unwrap();
+        let mut test = Test::start(dir.path(), cx).await;
+        let app = test.app.clone();
+        test.act(|window, cx| app.update(cx, |app, cx| app.export_gedcom(window, cx)));
+        let to = dir.path().join("out.ged");
+        test.cx.simulate_new_path_selection(|_| Some(to.clone()));
+        test.settle();
+        assert!(fs::read_to_string(to).unwrap().contains("Žukas"));
     }
 
     #[gpui_kit::test]
