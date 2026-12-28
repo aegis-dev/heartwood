@@ -74,6 +74,10 @@ jobs:
           lipo -create target/*/release/heartwood -output $app/MacOS/heartwood
           codesign --force --sign - package/Heartwood.app # signed by nobody, but a Mac runs nothing without it
           codesign --verify --strict package/Heartwood.app
+      - name: Does the program start?
+        run: |
+          program=$(find package -type f -iname 'heartwood*')
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' | "$program" --mcp | grep serverInfo
       # a tar keeps the program executable
       - run: tar -cf package.tar -C package .
       - uses: actions/upload-artifact@v7
