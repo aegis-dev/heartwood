@@ -26,9 +26,12 @@ cargo fmt && cargo clippy
   they happen, and the research per person. It has to work in half a screen, beside a chat app. `src/decide.rs` has the
   proposals in it, `src/progress.rs` says how far each person is.
 - `src/log.rs` reads and writes `research/<name> - research.md`, from which the next conversation goes on, in any AI app.
-  `src/activity.rs` keeps the requests for the view.
+  `src/activity.rs` keeps the requests for the view and for later conversations. `src/feedback.rs` keeps what the AI
+  missed in Heartwood, without facts from the tree, for the user to copy.
 - `src/mcp.rs` is the server that AI apps start with `--mcp`: the only way in for an AI. Nothing in it may depend on one
-  provider. `src/research.rs` is all that an AI may read of a tree, and `src/proposals.rs` keeps, applies and undoes what it
+  provider. `src/research.rs` is all that an AI may read of a tree,
+  with `src/search.rs` for words in all files and for where the families lived, `src/names.rs` knows the spellings of a
+  name, and `src/proposals.rs` keeps, applies and undoes what it
   proposes. `src/skills.rs` and the texts in `src/skills/` tell it how to work: keep them short and true for any
   region. What is special to one goes into a guide that the AI opens when it needs it.
 - `src/extension.rs` packs this program as an extension for the Claude desktop app, and writes the setup for other apps.

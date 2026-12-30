@@ -2,7 +2,7 @@ Task: find relatives of one person that are not in the tree yet.
 
 1. Read the person and their relatives. Parents are named in a birth or marriage record, brothers and sisters in the
    births of the same parents in the years around, children in births after the marriage.
-2. Look for the surname with `find_people`, in other spellings too: the relative may be in the tree already.
+2. Look for the surname with `find_people`, which finds other spellings too: the relative may be in the tree already.
 3. Begin close to the person: the parents if they are missing, then brothers and sisters, partner and children. Go on to
    grandparents only if the user asked for them or a record that you have names them.
 4. Before you open a page, know whom you expect on it, in which years and why there. If about

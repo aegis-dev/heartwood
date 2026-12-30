@@ -149,7 +149,7 @@ fn parse(document: Document, people: &[Person]) -> Log {
     log
 }
 
-fn is_log(path: &Path) -> bool {
+pub fn is_log(path: &Path) -> bool {
     path.file_stem().is_some_and(|name| name.to_string_lossy().ends_with(ENDING))
 }
 

@@ -54,6 +54,12 @@ pub struct Page {
     pub body: PathBuf,
 }
 
+impl Page {
+    pub fn is_web_page(&self) -> bool {
+        HTML.contains(&self.kind.as_str())
+    }
+}
+
 /// What the AI is shown
 #[derive(Debug)]
 pub enum Shown {
@@ -296,14 +302,107 @@ const HTML: [&str; 2] = ["text/html", "application/xhtml+xml"];
 pub fn show(page: &Page, part: usize, find: &str) -> Result<Vec<Shown>, String> {
     let bytes = fs::read(&page.body).map_err(|e| format!("Could not read the page: {e}"))?;
     match page.kind.as_str() {
-        kind if HTML.contains(&kind) => {
-            let html = decode(&bytes, page.charset.as_deref());
-            Err(scans_on(&convert::page(&html, Url::parse(&page.url).ok().as_ref())))
-        }
+        kind if HTML.contains(&kind) => Err(scans_on(&markdown(page)?)),
         kind if kind.starts_with("text/") || kind == "application/json" => {
             show_text(&decode(&bytes, page.charset.as_deref()), part, find)
         }
         _ => show_file(&bytes, part, find),
+    }
+}
+
+/// A web page as Markdown
+fn markdown(page: &Page) -> Result<String, String> {
+    let bytes = fs::read(&page.body).map_err(|e| format!("Could not read the page: {e}"))?;
+    Ok(convert::page(&decode(&bytes, page.charset.as_deref()), Url::parse(&page.url).ok().as_ref()))
+}
+
+/// Small pictures that lead to the scans: the address of each, and where it leads. The others on a page are logos and
+/// buttons, so it is the folder with the most of them.
+fn previews(page: &Page, text: &str) -> Vec<(String, String)> {
+    static PREVIEW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[!\[.*?\]\((https?://[^\s)]+)\)[^\]]*\]\((https?://[^\s)]+)\)").unwrap());
+    let folder = |url: &str| url.rsplit_once('/').map(|(folder, _)| folder.to_string());
+    let mut all: Vec<(String, String)> = Vec::new();
+    for found in PREVIEW.captures_iter(text) {
+        let (small, to) = (found[1].to_string(), found[2].to_string());
+        // a book has a list of its own
+        let leads = (is_picture(&to) || !is_scan(&to)) && site_of(&to) == site_of(&page.url) && to != page.url;
+        if leads && !all.iter().any(|(_, known)| *known == to) {
+            all.push((small, to));
+        }
+    }
+    let count = |of: &str| all.iter().filter(|(small, _)| folder(small) == folder(of)).count();
+    let Some(most) = all.iter().rev().max_by_key(|(small, _)| count(small)).map(|(small, _)| folder(small)) else {
+        return all;
+    };
+    all.retain(|(small, _)| folder(small) == most);
+    if all.len() > 1 { all } else { Vec::new() }
+}
+
+/// The name of a picture without what tells its size
+fn picture_name(url: &str) -> String {
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^(thumb(nail)?|small|th|tn)[-_.]|[-_.](thumb(nail)?|small|medium|large|full|th|tn|\d+x\d+|[smlt])$",
+        )
+        .unwrap()
+    });
+    let name = url.rsplit('/').next().unwrap_or_default();
+    let name = name.split(['?', '#']).next().unwrap_or_default();
+    SIZE.replace_all(name.rsplit_once('.').map_or(name, |(name, _)| name), "").to_lowercase()
+}
+
+/// What is on a page that shows small pictures of scans. None if it is another page.
+pub fn gallery(page: &Page) -> Result<Option<String>, String> {
+    if !page.is_web_page() {
+        return Ok(None);
+    }
+    let all = previews(page, &markdown(page)?);
+    let names = (1..).zip(&all).take(100).map(|(i, (small, _))| format!("\n{i}. {}", picture_name(small)));
+    let names: String = names.collect();
+    Ok((!all.is_empty()).then(|| {
+        format!(
+            "This web page shows {} scans as small previews. Open one in full size with this address and its number as \
+             `part`. More of them can be on further pages, which your own tools for web pages show.{names}",
+            all.len()
+        )
+    }))
+}
+
+/// The address of the large picture behind a preview on a page, and how many previews there are
+pub fn gallery_scan(tree: &Path, page: &Page, number: usize, again: bool) -> Result<Option<(String, usize)>, String> {
+    static ADDRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\]\((https?://[^\s)]+)\)").unwrap());
+    if !page.is_web_page() {
+        return Ok(None);
+    }
+    let text = markdown(page)?;
+    let all = previews(page, &text);
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let one = number.checked_sub(1).and_then(|i| all.get(i));
+    let (small, to) = one.ok_or_else(|| format!("This page shows only {} scans.", all.len()))?;
+    if is_picture(to) {
+        return Ok(Some((to.clone(), all.len())));
+    }
+    let own = open(tree, to, again)?;
+    if own.kind.starts_with("image/") {
+        return Ok(Some((to.clone(), all.len())));
+    }
+    if !own.is_web_page() {
+        return Err(format!("{to} is behind this preview, and is no picture. Open it by its own address."));
+    }
+    let own = markdown(&own)?;
+    let pictures = ADDRESS.captures_iter(&own).map(|found| found[1].to_string());
+    // what is on both pages belongs to the site
+    let pictures: Vec<String> = pictures.filter(|url| is_picture(url) && !text.contains(&format!("({url})"))).collect();
+    let same = pictures.iter().find(|url| picture_name(url) == picture_name(small));
+    match same.or(if pictures.len() == 1 { pictures.first() } else { None }) {
+        Some(url) => Ok(Some((url.clone(), all.len()))),
+        None => Err(format!(
+            "The full size of this scan was not found on {to}. Open that page with your own tools and look for the \
+             address of the picture."
+        )),
     }
 }
 
@@ -321,10 +420,20 @@ fn scans_on(page: &str) -> String {
     }
 }
 
-fn is_scan(url: &str) -> bool {
+/// The path of an address in lower case, and its ending
+fn path_of(url: &str) -> (String, String) {
     let path = Url::parse(url).map(|url| url.path().to_lowercase()).unwrap_or_default();
-    let ending = path.rsplit_once('.').map_or("", |(_, ending)| ending);
-    path.ends_with("/manifest") || ["jpg", "jpeg", "png", "webp"].contains(&ending) || BOOKS.contains(&ending)
+    let ending = path.rsplit_once('.').map_or(String::new(), |(_, ending)| ending.into());
+    (path, ending)
+}
+
+fn is_picture(url: &str) -> bool {
+    ["jpg", "jpeg", "png", "webp"].contains(&&*path_of(url).1)
+}
+
+fn is_scan(url: &str) -> bool {
+    let (path, ending) = path_of(url);
+    path.ends_with("/manifest") || is_picture(url) || BOOKS.contains(&&*ending)
 }
 
 /// The address of a page in a list of scans, as archives and libraries give it to their viewers (iiif.io), and how many
@@ -390,14 +499,63 @@ pub fn show_file(bytes: &[u8], part: usize, find: &str) -> Result<Vec<Shown>, St
     } else if !find.is_empty() {
         return Err("This is a picture, and only text can be searched.".into());
     }
-    let (mut about, mut picture) = decoded(bytes, part)?;
+    let (about, picture) = decoded(bytes, part)?;
+    let mut shown = whole(about, picture)?;
+    shown.extend(below.map(Shown::Text));
+    Ok(shown)
+}
+
+/// A picture as large as the AI can see it at once
+fn whole(mut about: String, mut picture: DynamicImage) -> Result<Vec<Shown>, String> {
     if picture.width().max(picture.height()) > VIEW {
         picture = picture.resize(VIEW, VIEW, FilterType::Triangle);
         about += " It is shown smaller than it is.";
     }
-    let mut shown = vec![Shown::Text(about + " Use `zoom` to read writing in it."), Shown::Picture(jpeg_of(&picture)?)];
-    shown.extend(below.map(Shown::Text));
-    Ok(shown)
+    Ok(vec![Shown::Text(about + " Use `zoom` to read writing in it."), Shown::Picture(jpeg_of(&picture)?)])
+}
+
+/// How a scan is made easier to read
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Look {
+    /// Degrees clockwise: 0, 90, 180 or 270
+    pub turn: u64,
+    /// Even out the paper and darken the ink
+    pub contrast: bool,
+}
+
+impl Look {
+    fn at(self, (mut about, picture): (String, DynamicImage)) -> (String, DynamicImage) {
+        let picture = match self.turn {
+            90 => picture.rotate90(),
+            180 => picture.rotate180(),
+            270 => picture.rotate270(),
+            _ => picture,
+        };
+        if self.turn > 0 {
+            about += &format!(" Turned by {} degrees, it is {} × {}.", self.turn, picture.width(), picture.height());
+        }
+        (about, if self.contrast { clearer(&picture) } else { picture })
+    }
+}
+
+/// Every place is compared with the paper around it, so that stains and shadows go and faded ink stays
+fn clearer(picture: &DynamicImage) -> DynamicImage {
+    let mut grey = picture.to_luma8();
+    let (width, height) = grey.dimensions();
+    let small = image::imageops::resize(&grey, (width / 40).max(1), (height / 40).max(1), FilterType::Triangle);
+    let paper = image::imageops::resize(&small, width, height, FilterType::Triangle);
+    for (dot, paper) in grey.pixels_mut().zip(paper.pixels()) {
+        let part = f32::from(dot.0[0]) / f32::from(paper.0[0].max(1));
+        // half as dark as the paper is ink
+        dot.0[0] = ((part - 0.5) / 0.5 * 255.0).clamp(0.0, 255.0) as u8;
+    }
+    grey.into()
+}
+
+/// A picture or a page of a book, made easier to read
+pub fn show_clearer(bytes: &[u8], part: usize, look: Look) -> Result<Vec<Shown>, String> {
+    let (about, picture) = look.at(decoded(bytes, part)?);
+    whole(about, picture)
 }
 
 enum BookText {
@@ -502,7 +660,7 @@ fn found(parts: impl Iterator<Item = (usize, String)>, name: &str, find: &str) -
 }
 
 /// Lines short enough to be told
-fn wrapped(text: &str) -> Vec<String> {
+pub fn wrapped(text: &str) -> Vec<String> {
     let mut lines = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let mut short = String::new();
@@ -527,11 +685,12 @@ pub struct Zoom {
     pub times: f32,
     /// The first slice to show, from 1
     pub from: usize,
+    pub look: Look,
 }
 
 /// Cuts an area into enlarged slices, in the order of reading. They overlap, so that every word is whole in one.
 pub fn zoom(bytes: &[u8], zoom: &Zoom) -> Result<Vec<Shown>, String> {
-    let (about, picture) = decoded(bytes, zoom.part)?;
+    let (about, picture) = zoom.look.at(decoded(bytes, zoom.part)?);
     let (width, height) = (picture.width() as f32, picture.height() as f32);
     let [left, top, right, bottom] = zoom.area.map(|percent| percent.clamp(0.0, 100.0) / 100.0);
     let (left, top, right, bottom) = (left * width, top * height, right * width, bottom * height);
@@ -793,6 +952,51 @@ pub mod tests {
     }
 
     #[test]
+    fn galleries() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = |kind: &str| format!("200 OK\r\nContent-Type: {kind}\r\n");
+        let index = "<a href=/><img src=/logo.png></a>
+            <a href='1_large.html'><img src='thumb/01%20List.jpg'></a><a href='2_large.html'><img src='thumb/02.jpg'></a>
+            <a href='3.html'><img src='thumb/03.jpg'></a><a href='/full/04.jpg'><img src='thumb/04.jpg'></a>";
+        let (site, _) = website(vec![
+            ("/g/index.html", head("text/html"), index.into()),
+            (
+                "/g/1_large.html",
+                head("text/html"),
+                "<img src=/logo.png><a href=index.html><img src='large/01%20List.jpg'></a><img src=ad.jpg>".into(),
+            ),
+            ("/g/2_large.html", head("text/html"), "<img src=/logo.png><img src=x.jpg>".into()),
+            ("/g/3.html", head("text/html"), "<img src=x.jpg><img src=y.jpg>".into()),
+        ]);
+        let page = open(dir.path(), &format!("{site}/g/index.html"), false).unwrap();
+        let told = gallery(&page).unwrap().unwrap();
+        assert!(told.contains("shows 4 scans") && told.ends_with("3. 03\n4. 04"), "{told}");
+        let scan = |number| gallery_scan(dir.path(), &page, number, false);
+        assert_eq!(scan(1), Ok(Some((format!("{site}/g/large/01%20List.jpg"), 4))));
+        assert_eq!(scan(2), Ok(Some((format!("{site}/g/x.jpg"), 4))));
+        assert!(scan(3).unwrap_err().contains("/g/3.html"));
+        assert_eq!(scan(4), Ok(Some((format!("{site}/full/04.jpg"), 4))));
+        assert!(scan(5).is_err() && scan(0).is_err());
+        assert_eq!(gallery(&open(dir.path(), &format!("{site}/g/3.html"), false).unwrap()), Ok(None));
+        assert_eq!(picture_name("https://a.org/tn_Page_7-150x150.jpg?x=1"), "page_7");
+    }
+
+    #[test]
+    fn turned_and_clearer() {
+        // faint ink on a page that gets darker to the right
+        let page = image::GrayImage::from_fn(400, 200, |x, y| {
+            let paper = 230 - (x / 4) as u8;
+            image::Luma([if x % 40 < 3 && y < 100 { paper / 10 * 7 } else { paper }])
+        });
+        let (about, turned) = Look { turn: 90, contrast: true }.at(("It.".into(), page.into()));
+        assert!(about.ends_with("it is 200 × 400."), "{about}");
+        let grey = turned.to_luma8();
+        let (ink, paper) = (grey.get_pixel(150, 361).0[0], grey.get_pixel(150, 380).0[0]);
+        assert!(ink < 130 && paper > 230, "{ink} {paper}");
+        assert!(show_clearer(b"text", 1, Look::default()).is_err());
+    }
+
+    #[test]
     fn which_sites() {
         let allowed = |url: &str| allowed(&address(url).unwrap()).is_ok();
         assert!(allowed("https://example.org/b") && allowed("https://www.geni.com/"));
@@ -956,7 +1160,8 @@ pub mod tests {
         assert!(told(show_file(&pdf, 1, "Nobody")).contains("Nothing has"));
         // how it looks
         let [_, _, Shown::Picture(line)] =
-            &zoom(&pdf, &Zoom { part: 1, area: [5.0, 15.0, 30.0, 20.0], times: 3.0, from: 1 }).unwrap()[..]
+            &zoom(&pdf, &Zoom { part: 1, area: [5.0, 15.0, 30.0, 20.0], times: 3.0, from: 1, look: Look::default() })
+                .unwrap()[..]
         else {
             panic!()
         };
@@ -1029,7 +1234,7 @@ pub mod tests {
         assert!(show_file(&pdf, 1, "Marsh").unwrap_err().contains("no text"));
 
         let slices = |area: [f32; 4], times: f32, from: usize| {
-            let shown = zoom(&pdf, &Zoom { part: 1, area, times, from })?;
+            let shown = zoom(&pdf, &Zoom { part: 1, area, times, from, look: Look::default() })?;
             let pictures = shown.iter().filter_map(|shown| match shown {
                 Shown::Picture(jpeg) => image::load_from_memory(jpeg).ok().map(|p| (p.width(), p.height())),
                 Shown::Text(_) => None,

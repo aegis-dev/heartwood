@@ -33,6 +33,18 @@ pub enum State {
     Undone,
 }
 
+impl State {
+    /// For the AI
+    pub fn told(self) -> &'static str {
+        match self {
+            State::Waiting => "waiting",
+            State::Accepted => "accepted",
+            State::Rejected => "rejected by the user",
+            State::Undone => "accepted, then undone by the user",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Proposal {

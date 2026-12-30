@@ -1,6 +1,7 @@
 //! What goes back and forth between an AI and Heartwood. The program that the AI started writes each request and its
 //! answer down, and the window shows them as they come. It is a file in the computer's local data, one line of JSON each.
 
+use crate::project::fold;
 use crate::settings::{self, local_dir};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,6 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const LARGEST: u64 = 1 << 20;
 /// How much of an answer is kept
 const LONGEST: usize = 4000;
+/// How many requests the AI is told at once
+const TOLD: usize = 50;
 /// A request without an answer after this time was cut off
 const PATIENCE: u64 = 30 * 60 * 1000;
 
@@ -52,16 +55,62 @@ pub fn file(tree: &Path) -> Result<PathBuf, String> {
 /// Only for looking at, so it may fail
 fn add(tree: &Path, call: &Call) {
     let Ok(file) = file(tree) else { return };
+    append(&file, &serde_json::to_string(call).expect("a call is plain data"), LARGEST).ok();
+}
+
+/// Adds a line to a file, which loses its older half when it is too large
+pub fn append(file: &Path, line: &str, largest: u64) -> std::io::Result<()> {
     file.parent().map(fs::create_dir_all);
-    if fs::metadata(&file).is_ok_and(|about| about.len() > LARGEST) {
-        let text = fs::read(&file).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+    if fs::metadata(file).is_ok_and(|about| about.len() > largest) {
+        let text = fs::read(file).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
         let half = text.floor_char_boundary(text.len() / 2);
         let from = text[half..].find('\n').map_or(text.len(), |end| half + end + 1);
-        crate::project::write(&file, &text[from..]).ok();
+        crate::project::write(file, &text[from..]).ok();
     }
     // in one piece, as two programs can write at once
-    let line = serde_json::to_string(call).expect("a call is plain data") + "\n";
-    OpenOptions::new().create(true).append(true).open(file).and_then(|mut file| file.write_all(line.as_bytes())).ok();
+    OpenOptions::new().create(true).append(true).open(file)?.write_all(format!("{line}\n").as_bytes())
+}
+
+/// The requests of earlier conversations for the AI, the latest first: all, those with some words, or one in full
+pub fn told(tree: &Path, words: &str, id: &str, from: usize) -> Result<String, String> {
+    let calls = list(tree, usize::MAX);
+    if !id.is_empty() {
+        let call = calls.iter().find(|call| call.id == id).ok_or_else(|| format!("There is no request \"{id}\"."))?;
+        let answer = call.answer.as_ref().map_or("There was no answer.", |answer| &answer.text);
+        return Ok(format!("{} {}\n{}\n\nAnswer:\n{answer}", call.tool, ago(call.at), call.input));
+    }
+    let words: Vec<String> = fold(words).split_whitespace().map(String::from).collect();
+    let has = |call: &&Call| {
+        let answer = call.answer.as_ref().map_or("", |answer| &answer.text);
+        let text = fold(&format!("{} {} {answer}", call.tool, call.input));
+        call.tool != "read_activity" && words.iter().all(|word| text.contains(word))
+    };
+    let found: Vec<&Call> = calls.iter().rev().filter(has).collect();
+    let lines = found.iter().skip(from.max(1) - 1).take(TOLD).map(|call| {
+        let short = |text: &str| text.chars().take(300).collect::<String>();
+        let answer = match &call.answer {
+            Some(answer) => {
+                let line = answer.text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+                let pictures =
+                    if answer.pictures > 0 { format!(", {} pictures", answer.pictures) } else { String::new() };
+                format!("{}{pictures}: {}", if answer.failed { "failed" } else { "answered" }, short(line))
+            }
+            None => "no answer".into(),
+        };
+        format!("- {}, {} {}\n  {answer} [{}]", ago(call.at), call.tool, short(&call.input.to_string()), call.id)
+    });
+    let lines: Vec<String> = lines.collect();
+    if lines.is_empty() {
+        return Ok("No request is kept that fits.".into());
+    }
+    Ok(format!(
+        "{} requests, the latest first, {} from number {}. The oldest are not kept. In brackets is the `id` that shows one \
+         with its answer.\n{}",
+        found.len(),
+        lines.len(),
+        from.max(1),
+        lines.join("\n")
+    ))
 }
 
 pub fn ask(tree: &Path, by: &str, tool: &str, input: &Value) -> Call {
@@ -141,6 +190,9 @@ pub fn doing(tool: &str) -> &str {
     match tool {
         "start_task" => "Read how to do a task",
         "read_progress" => "Looked where the research stands",
+        "search_tree" => "Searched the whole tree",
+        "tree_origins" => "Looked where the families lived",
+        "name_variants" => "Looked up spellings of a name",
         "find_people" => "Searched for people",
         "read_person" => "Read about a person",
         "check_tree" => "Checked the whole tree",
@@ -158,6 +210,8 @@ pub fn doing(tool: &str) -> &str {
         "propose" => "Made a proposal",
         "log_research" => "Wrote down the research",
         "read_notes" => "Read research notes",
+        "read_activity" => "Looked at its earlier requests",
+        "give_feedback" => "Left feedback about Heartwood",
         "write_note" => "Wrote a research note",
         other => other,
     }

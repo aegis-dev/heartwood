@@ -4,6 +4,7 @@
 use crate::activity::{self, Call, ago, doing};
 use crate::app::{App, Outcome, View};
 use crate::attach::Attachment;
+use crate::feedback::{self, Item};
 use crate::log::{self, Log, Question, Search};
 use crate::parts::{card, count, heading, person_row, small, title};
 use crate::person::PANEL_WIDTH;
@@ -59,6 +60,8 @@ pub struct Research {
     /// One for each person of the project
     pub progress: Vec<Progress>,
     calls: Vec<Call>,
+    /// What the AI missed in Heartwood, and how often
+    feedback: Vec<(Item, usize)>,
     /// The request that is shown in full
     open_call: Option<String>,
     /// The file and the question that is being answered
@@ -116,6 +119,7 @@ impl Research {
             proposals: Vec::new(),
             progress: Vec::new(),
             calls: Vec::new(),
+            feedback: Vec::new(),
             open_call: None,
             answering: None,
             answer,
@@ -130,6 +134,7 @@ impl Research {
     pub fn open(&mut self, tree: &Path) {
         (self.tab, self.open_call, self.answering, self.seen) = (Tab::Todo, None, None, None);
         self.calls = activity::list(tree, LISTED);
+        self.feedback = feedback::list(tree);
     }
 
     /// After the files were read
@@ -187,6 +192,7 @@ impl App {
             };
             let (first, before) = (self.research.seen.is_none(), answered(&self.research.calls));
             self.research.calls = activity::list(&tree, LISTED);
+            self.research.feedback = feedback::list(&tree);
             self.research.seen = seen;
             if !first && before != answered(&self.research.calls) && self.form.is_none() {
                 let outcome = self.reload();
@@ -615,7 +621,41 @@ impl App {
             }));
             div().flex().justify_end().child(clear)
         });
-        div().v_flex().children(none).children(calls).children(clear)
+        div().v_flex().children(self.feedback(cx)).children(none).children(calls).children(clear)
+    }
+
+    /// What would make Heartwood better for the AI. The user passes it on, or not.
+    fn feedback(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let items = &self.research.feedback;
+        let report = feedback::report(items);
+        let copy = Button::new("copy-feedback").small().label("Copy").icon(Icon::new(IconName::Copy));
+        let copy = copy.on_click(move |_, window, cx| {
+            copy_words(&report, window, cx);
+            window.push_notification(Notification::success("Copied. Paste it to whoever works on Heartwood."), cx);
+        });
+        let clear = Button::new("clear-feedback").ghost().small().label("Clear");
+        let clear = clear.on_click(cx.listener(|app, _, window, cx| {
+            let outcome = feedback::clear(&app.dir());
+            app.research.feedback = feedback::list(&app.dir());
+            app.report(outcome, window, cx);
+        }));
+        let lines = items.iter().rev().take(5).map(|(item, times)| small(item.line(*times), cx).line_clamp(3));
+        let lines: Vec<_> = lines.collect();
+        let more = items.len().saturating_sub(lines.len());
+        let more = (more > 0).then(|| small(format!("and {more} more"), cx));
+        let text = "What the AI missed in Heartwood, and calls that failed. It stays on this computer. Names from your tree are \
+                    taken out, but read it before you pass it on.";
+        (!items.is_empty()).then(|| {
+            let head = format!("Feedback about Heartwood ({})", items.len());
+            let head = div().flex_1().min_w_0().font_weight(FontWeight::BOLD).child(head);
+            card(cx)
+                .p_3()
+                .mb_3()
+                .child(div().h_flex().gap_2().child(head).child(clear).child(copy))
+                .child(small(text, cx))
+                .children(lines)
+                .children(more)
+        })
     }
 
     fn request(&self, call: &Call, cx: &mut Context<Self>) -> AnyElement {
@@ -903,6 +943,8 @@ mod tests {
         test.act(|window, cx| window.click("tab-activity", cx));
         let row = SharedString::from(format!("call {}", call.id));
         test.act(|window, cx| window.click(row, cx));
+        test.act(|window, _| assert!(window.try_find("copy-feedback").is_none()));
+        feedback::failed(tree, project::open(tree).ok().as_ref(), "", "zoom", "Too small.");
         let busy = |app: &App| app.research.marks(app.people()).iter().filter(|mark| mark.busy).count();
         assert_eq!(app.read_with(&test.cx, |app, _| busy(app)), 1);
         let entry = Entry {
@@ -915,6 +957,12 @@ mod tests {
         activity::answer(tree, &call, "Written down.", 0, false);
         test.settle();
         assert_eq!(app.read_with(&test.cx, |app, _| app.open_questions().count()), 2);
+
+        test.act(|window, cx| window.click("copy-feedback", cx));
+        let copied = test.cx.read_from_clipboard().and_then(|copied| copied.text()).unwrap();
+        assert!(copied.contains("[failed call, zoom] Too small."), "{copied}");
+        test.act(|window, cx| window.click("clear-feedback", cx));
+        assert_eq!(feedback::list(tree), []);
 
         test.act(|window, cx| window.click("tab-todo", cx));
         test.act(|window, cx| window.click("answer Edith Marsh - research Is there a grave?", cx));

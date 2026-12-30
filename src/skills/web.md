@@ -9,4 +9,5 @@
   say exactly what to look for and ask the user to open it and attach the files or page.
 - For a picture of a document or a scanned book use `open_scan` with the address of the picture, PDF, DjVu or TIFF file, or
   of the list of scans that a viewer loads (an IIIF manifest, often behind `manifest=` in the address of the viewer).
-  Then `zoom` reads the handwriting. If you only have the page that shows it, `open_scan` lists what it finds there.
+  Then `zoom` reads the handwriting. If you only have the page that shows it, `open_scan` lists what it finds there. A page
+  with many small previews is like a book: `part` opens one of them in full size.

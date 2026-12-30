@@ -6,8 +6,9 @@ use crate::log::{self, Log};
 use crate::progress::{self, Progress, Stage};
 use crate::project::{self, PEOPLE, Person, Project, RESOURCES, SOURCES, Source};
 use crate::proposals::{Proposal, State};
+use crate::search::Word;
 use crate::tree::{display_name, years};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Nobody gets older
@@ -16,6 +17,21 @@ const LONGEST_LIFE: i32 = 110;
 const YOUNGEST_PARENT: i32 = 13;
 /// Records of births stay closed for about as long
 const CLOSED: i32 = 100;
+/// Properties of a person that are told in words of our own
+const TOLD: [&str; 12] = [
+    "name",
+    "married_name",
+    "sex",
+    "born",
+    "birthplace",
+    "died",
+    "deathplace",
+    "deceased",
+    "verified",
+    "parents",
+    "partners",
+    "person",
+];
 
 pub struct Reader {
     pub project: Project,
@@ -226,14 +242,71 @@ impl Reader {
         let found = people.filter(|(_, p)| project::found(typed, &p.name, &p.married_name)).map(|(i, _)| i);
         let found: Vec<usize> = found.collect();
         let lines: Vec<String> = found.iter().take(100).map(|i| self.line(*i)).collect();
-        match found.len() {
+        let words = Word::all(typed);
+        let similar = self.people().iter().enumerate().filter(|(i, p)| {
+            let name = format!("{} {}", p.name, p.married_name.as_deref().unwrap_or_default());
+            let has = |word: &Word| word.is_in(&project::fold(&name)) || word.sounds_in(&name);
+            !words.is_empty() && !found.contains(i) && words.iter().all(has)
+        });
+        let similar: Vec<String> = similar.take(30).map(|(i, _)| self.line(i)).collect();
+        let text = match found.len() {
             0 => "Nobody has these words in their name.".into(),
             n if n > 100 => format!("{}\n… and {} more. Search for a part of a name.", lines.join("\n"), n - 100),
             _ => lines.join("\n"),
+        };
+        if similar.is_empty() {
+            return text;
         }
+        format!("{text}\n\nPerhaps the same name in another spelling:\n{}", similar.join("\n"))
     }
 
-    pub fn person(&self, name: &str) -> Result<String, String> {
+    /// Relatives further away, generation by generation
+    fn wider(&self, i: usize, generations: usize) -> String {
+        const MOST: usize = 300;
+        let (kin, mut seen) = (&self.kin, HashSet::from([i]));
+        let mut text = String::new();
+        let mut tell = |title: String, group: &[usize]| {
+            // each with the parents, so that it is clear how they are related
+            let line = |q: &usize| {
+                let parents: Vec<&str> = kin.parents(*q).iter().map(|p| self.people()[*p].id.as_str()).collect();
+                let of =
+                    if parents.is_empty() { String::new() } else { format!("; child of {}", parents.join(" and ")) };
+                format!("\n- {}{of}", self.line(*q))
+            };
+            if !group.is_empty() {
+                let more = group.len().saturating_sub(MOST);
+                text += &format!("\n\n{title}:{}", group.iter().take(MOST).map(line).collect::<String>());
+                text += &if more > 0 { format!("\n- and {more} more") } else { String::new() };
+            }
+        };
+        let step = |from: &[usize], to: &dyn Fn(usize) -> Vec<usize>, seen: &mut HashSet<usize>| -> Vec<usize> {
+            from.iter().flat_map(|q| to(*q)).filter(|q| seen.insert(*q)).collect()
+        };
+        let (mut above, mut aunts) = (vec![i], Vec::new());
+        for n in 1..=generations {
+            above = step(&above, &|q| kin.parents(q).to_vec(), &mut seen);
+            tell(format!("Ancestors, generation {n}"), &above);
+            if n == 1 {
+                aunts.clone_from(&above);
+            }
+        }
+        let mut below = vec![i];
+        for n in 1..=generations {
+            below = step(&below, &|q| kin.children(q), &mut seen);
+            tell(format!("Descendants, generation {n}"), &below);
+        }
+        let siblings = step(&[i], &|q| kin.siblings(q), &mut seen);
+        tell("Brothers and sisters".into(), &siblings);
+        if generations > 1 {
+            tell("Their children".into(), &step(&siblings, &|q| kin.children(q), &mut seen));
+            let aunts = step(&aunts, &|q| kin.siblings(q), &mut seen);
+            tell("Uncles and aunts".into(), &aunts);
+            tell("Cousins".into(), &step(&aunts, &|q| kin.children(q), &mut seen));
+        }
+        text
+    }
+
+    pub fn person(&self, name: &str, generations: usize, proposals: &[Proposal]) -> Result<String, String> {
         let i = self.find(name)?;
         let relatives = |label: &str, group: &[usize]| {
             let group: Vec<String> = group.iter().map(|q| self.line(*q)).collect();
@@ -273,9 +346,19 @@ impl Reader {
             }
             _ => "verified: no\n",
         };
-        let note = project::note(&project::file(&self.project.path, PEOPLE, &p.id)?)?;
-        let log = self.log(i);
-        Ok(format!("{text}{family}\n\nNotes in the file:\n{note}{log}"))
+        let file = project::document(&project::file(&self.project.path, PEOPLE, &p.id)?)?;
+        // what the user or another program has added
+        for (key, value) in file.properties.iter().filter(|(key, value)| !TOLD.contains(&&**key) && !value.is_empty()) {
+            text += &format!("{key}: {value}\n");
+        }
+        let about = proposals.iter().filter(|q| progress::about(q, self.people()).contains(&i));
+        let about: Vec<String> = about.map(|q| format!("#{} ({})", q.number, q.state.told())).collect();
+        if !about.is_empty() {
+            text += &format!("proposals, see `list_proposals`: {}\n", about.join(", "));
+        }
+        let (note, log) = (file.body.trim(), self.log(i));
+        let wider = if generations > 0 { self.wider(i, generations.min(10)) } else { String::new() };
+        Ok(format!("{text}{family}{wider}\n\nNotes in the file:\n{note}{log}"))
     }
 
     pub fn sources(&self) -> String {
@@ -322,8 +405,16 @@ impl Reader {
             let titles: Vec<String> = files.iter().map(name).collect();
             return Ok(if titles.is_empty() { "There are no notes yet.".into() } else { titles.join("\n") });
         }
-        let path = files.iter().find(|path| name(path) == title);
-        let path = path.ok_or_else(|| format!("There is no note \"{title}\"."))?;
+        // titles begin with a date, which is easily left out
+        let like: Vec<&PathBuf> = files.iter().filter(|p| project::found(title, &name(p), &None)).collect();
+        let path = files.iter().find(|path| name(path) == title).or(if like.len() == 1 { Some(like[0]) } else { None });
+        let path = path.ok_or_else(|| {
+            let titles: Vec<String> = files.iter().map(name).collect();
+            format!(
+                "There is no single note \"{title}\". `search_tree` finds words in all notes, and these are the titles:\n{}",
+                titles.join("\n")
+            )
+        })?;
         project::note(path)
     }
 

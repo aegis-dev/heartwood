@@ -16,6 +16,8 @@ only through the heartwood tools.
 - The conversation can end at any time, and the next one knows only what is in Heartwood. So call `log_research` whenever you
   finish or leave a person and after each long search: where you looked and what you did not find, what only the user can
   answer, and the next step. Do not search again what the log of a person has already, unless something new points there.
+- `search_tree` finds words in people, sources, notes and logs. Use it before you search the web for something that may be
+  known already.
 - `list_resources` has places that the user knows. You may search others too: propose a good one with `suggest_resource`. The
   user sees what you search on websites only from `log_research`, so name each place there with its address.
 - Try every way you have to open a site yourself first: your fetch tool, then a browser (Claude in Chrome, Lightpanda or

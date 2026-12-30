@@ -6,8 +6,8 @@ use crate::log::{self, Entry, RESULTS, Search};
 use crate::proposals::{self, Evidence, FACTS, Fact, NewResource, Proposal, State};
 use crate::research::{Reader, hash};
 use crate::skills::{self, About};
-use crate::web::{self, Shown, Zoom};
-use crate::{activity, attach, gedcom::clean, import, project, settings};
+use crate::web::{self, Look, Shown, Zoom};
+use crate::{activity, attach, feedback, gedcom::clean, import, project, settings};
 use base64::Engine;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -89,7 +89,8 @@ pub fn serve_elsewhere(documents: Option<PathBuf>) {
 }
 
 /// These need a tree in Heartwood
-const ONLY_IN_HEARTWOOD: [&str; 8] = [
+const ONLY_IN_HEARTWOOD: [&str; 9] = [
+    "read_activity",
     "list_resources",
     "suggest_resource",
     "list_proposals",
@@ -102,9 +103,19 @@ const ONLY_IN_HEARTWOOD: [&str; 8] = [
 /// These write something down, so they say for which tree: the user can open another one during a conversation
 const WRITE: [&str; 4] = ["propose", "suggest_resource", "write_note", "log_research"];
 /// These read a tree, which can also be a GEDCOM file
-const READ_TREE: [&str; 6] = ["find_people", "read_person", "check_tree", "next_people", "list_sources", "read_source"];
+const READ_TREE: [&str; 8] = [
+    "search_tree",
+    "tree_origins",
+    "find_people",
+    "read_person",
+    "check_tree",
+    "next_people",
+    "list_sources",
+    "read_source",
+];
 /// What is said differently without a tree
-const ELSEWHERE: [(&str, &str); 2] = [
+const ELSEWHERE: [(&str, &str); 3] = [
+    ("name_variants", "How a surname can be written in records of other languages, for men and women."),
     (
         "list_documents",
         "The files in the folder that the user chose for documents and exported trees. With words, only those that have \
@@ -119,6 +130,8 @@ const ELSEWHERE: [(&str, &str); 2] = [
 /// How many files are looked at in the folder of documents, and how many are listed at once
 const MOST_FILES: usize = 10_000;
 const LISTED: usize = 300;
+/// How many scans are shown at once
+const SCANS: usize = 6;
 
 impl Server {
     fn run(&self) {
@@ -219,24 +232,58 @@ fn tools() -> Value {
             "description": description,
             "inputSchema": {"type": "object", "properties": properties, "required": required},
             // proposing leaves the tree as it is too
-            "annotations": {"readOnlyHint": !WRITE.contains(&name),
+            "annotations": {"readOnlyHint": !WRITE.contains(&name) && name != "give_feedback",
                 "destructiveHint": false, "openWorldHint": name == "open_scan"},
         })
     };
     let area = json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description":
-        "Left, top, right and bottom in percent of the whole picture"});
+        "Left, top, right and bottom in percent of the whole picture, as it is after `turn`. The left page of a double one is [0, 0, 50, 100]"});
     let guides: Vec<String> = skills::GUIDES.iter().map(|(name, about, _)| format!("{name}: {about}")).collect();
     let part = json!({"type": "integer", "minimum": 1, "description": "Which part of a long text, or page of a book"});
+    let until =
+        json!({"type": "integer", "minimum": 1, "description": "Show the scans from `part` up to this one, at most 6"});
+    let turn = json!({"type": "integer", "enum": [0, 90, 180, 270], "description": "Turn it clockwise, in degrees"});
+    let contrast = json!({"type": "boolean", "description": "For faded ink, stains and shadows: evens out the paper"});
+    let kinds: Vec<String> = feedback::KINDS.iter().map(|(kind, about)| format!("{kind}: {about}")).collect();
     let find = json!({"type": "string", "description": "Only show where these words are, with their page. Beginnings of \
         words fit too, and accents do not matter. Much cheaper than reading a long text or book"});
     json!([
         tool(
+            "search_tree",
+            "Find words anywhere in the tree: people with their notes, sources, resources, research notes and what was \
+            searched. Shows the lines with the words. Beginnings of words fit, accents do not matter, and names are found in \
+            other spellings too. Use it before you search the web, and instead of guessing a title.",
+            &["words"],
+            json!({"words": {"type": "string", "description": "All of them have to be in the same file"}})
+        ),
+        tool(
+            "tree_origins",
+            "Where and when the families lived: places, periods and surnames, with how many people. Use it to choose \
+            places to search that fit.",
+            &[],
+            json!({})
+        ),
+        tool(
+            "name_variants",
+            "How a surname is written in the tree, and how it can be written in records of other languages, for men and \
+            women. Use it before you search an index, above all when a name was not found.",
+            &["name"],
+            json!({"name": {"type": "string", "description": "One surname"}})
+        ),
+        tool(
             "find_people",
-            "People whose names have all of these words, with their years. No words list everyone.",
+            "People whose names have all of these words, with their years, and then those with a similar name in another \
+            spelling. No words list everyone.",
             &[],
             json!({"words": {"type": "string"}})
         ),
-        tool("read_person", "One person: facts, relatives, and the notes in the file.", &["id"], json!({"id": id})),
+        tool(
+            "read_person",
+            "One person with all that is known: facts, relatives, the notes in the file, proposals, and what was researched.",
+            &["id"],
+            json!({"id": id, "generations": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Also list the \
+                wider family: ancestors and descendants this many generations away, and from 2 on uncles, aunts and cousins"}})
+        ),
         tool(
             "check_tree",
             "What looks wrong in the whole tree: impossible dates and ages, people who may be in it \
@@ -272,11 +319,13 @@ fn tools() -> Value {
         ),
         tool(
             "open_scan",
-            "Open a picture of a document or a book (PDF, DjVu, TIFF or an IIIF manifest) by its address on a website. Not \
-            for web pages: open those with your own tools. If Heartwood cannot fetch it, try the address with your own \
+            "Open a picture of a document or a book (PDF, DjVu, TIFF or an IIIF manifest) by its address on a website. A web \
+            page that shows many scans as small previews works too: first it lists them, then `part` opens one in full size. \
+            Other web pages you open with your own tools. If Heartwood cannot fetch it, try the address with your own \
             fetch tool or a browser before asking the user. Scans are kept, so opening one again costs nothing.",
             &["url"],
-            json!({"url": {"type": "string"}, "part": part, "find": find,
+            json!({"url": {"type": "string"}, "part": part, "until": until, "find": find,
+                "turn": turn, "contrast": contrast,
                 "again": {"type": "boolean", "description": "Fetch it anew instead of taking the kept one"}})
         ),
         tool(
@@ -290,7 +339,7 @@ fn tools() -> Value {
             "Open what the user attached, or the file of a source: a picture, a book (PDF, DjVu, TIFF), a Word file, a \
             spreadsheet, a saved web page or a text. Texts come as Markdown, scans as pictures.",
             &["name"],
-            json!({"name": {"type": "string"}, "part": part, "find": find})
+            json!({"name": {"type": "string"}, "part": part, "until": until, "find": find, "turn": turn, "contrast": contrast})
         ),
         tool(
             "zoom",
@@ -298,7 +347,7 @@ fn tools() -> Value {
             &["area"],
             json!({"url": {"type": "string", "description": "A picture or book, as for open_scan"},
                 "name": {"type": "string", "description": "Or a document, as for open_document"},
-                "part": part, "area": area,
+                "part": part, "area": area, "turn": turn, "contrast": contrast,
                 "times": {"type": "number", "minimum": 3, "maximum": 10, "description": "How much larger, 3 if left out"},
                 "from": {"type": "integer", "minimum": 1, "description": "The first slice, when there are more than fit"}})
         ),
@@ -359,6 +408,32 @@ fn tools() -> Value {
                     "items": {"type": "object", "required": ["question", "answer"], "properties": {
                         "question": {"type": "string", "description": "In its exact words"}, "answer": {"type": "string"}}}},
                 "next": {"type": "string", "description": "The next step for this person. Empty if nothing is left to search"},
+            })
+        ),
+        tool(
+            "read_activity",
+            "The requests to Heartwood in this and earlier conversations, with their answers: what was opened, searched and \
+            proposed, and what failed. For what was found and left open, `read_progress` and `read_person` are shorter.",
+            &[],
+            json!({
+                "words": {"type": "string", "description": "Only requests that have all of these words, in the request or the answer"},
+                "id": {"type": "string", "description": "One request with the beginning of its answer"},
+                "from": {"type": "integer", "minimum": 1, "description": "The first to list, when there are more than fit"},
+            })
+        ),
+        tool(
+            "give_feedback",
+            &format!(
+                "Tell the makers of Heartwood what would have made this work easier. {}. It stays on this computer until the \
+                 user passes it on.",
+                kinds.join(". ")
+            ),
+            &["kind", "text"],
+            json!({
+                "kind": {"type": "string", "enum": feedback::KINDS.map(|(kind, _)| kind)},
+                "tool": {"type": "string", "description": "Which tool it is about, or what a new one could be called"},
+                "text": {"type": "string", "description": "What you wanted to do, what happened, what you did instead, and what \
+                    would help. No names, places or other facts from the tree"},
             })
         ),
         tool(
@@ -461,12 +536,17 @@ impl Server {
 
     /// So that the user sees in the window what is asked and answered
     fn watched(&self, tool: &str, input: &Value) -> Result<Vec<Shown>, String> {
+        let failed = |error: &String| {
+            let tree = self.tree();
+            let project = project::open(&tree).ok();
+            feedback::failed(&tree, project.as_ref(), &self.client.borrow(), tool, error);
+        };
         if self.elsewhere.is_some() {
-            return self.call(tool, input);
+            return self.call(tool, input).inspect_err(failed);
         }
         self.settle(["start_task", "read_progress"].contains(&tool))?;
         let call = activity::ask(&self.tree(), &self.client.borrow(), tool, input);
-        let result = self.call(tool, input);
+        let result = self.call(tool, input).inspect_err(failed);
         let shown = result.as_deref().unwrap_or_default().iter();
         let texts =
             shown.clone().filter_map(|shown| if let Shown::Text(text) = shown { Some(text.as_str()) } else { None });
@@ -494,23 +574,16 @@ impl Server {
             ));
         }
         match tool {
-            "open_scan" => {
-                let again = input["again"].as_bool().unwrap_or(false);
-                let page = web::open(&self.tree(), text(input, "url"), again)?;
-                let Some((url, scans)) = web::listed_scan(&page, part(input))? else {
-                    return web::show(&page, part(input), text(input, "find"));
-                };
-                if !text(input, "find").is_empty() {
-                    return Err("This book is only pictures, and only text can be searched.".into());
-                }
-                let scan = web::open(&self.tree(), &url, again)?;
-                let about =
-                    format!("Page {} of {scans}. Its own address, for `zoom` and as evidence: {url}", part(input));
-                Ok([vec![Shown::Text(about)], web::show(&scan, 1, "")?].into_iter().flatten().collect())
-            }
+            "open_scan" => several(input, |part| self.scan(input, part)),
             "open_document" => {
                 let path = self.document(&reader, text(input, "name"))?;
-                web::show_document(&path, part(input), text(input, "find"))
+                several(input, |part| match look(input) {
+                    plain if plain == Look::default() => web::show_document(&path, part, text(input, "find")),
+                    look => {
+                        let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the document: {e}"))?;
+                        web::show_clearer(&bytes, part, look)
+                    }
+                })
             }
             "zoom" => {
                 let path = match text(input, "url") {
@@ -522,10 +595,42 @@ impl Server {
                 let area = area.collect::<Vec<_>>().try_into().map_err(|_| "The area is four numbers.")?;
                 let times = input["times"].as_f64().unwrap_or_default() as f32;
                 let from = input["from"].as_u64().unwrap_or(1) as usize;
-                web::zoom(&bytes, &Zoom { part: part(input), area, times, from })
+                web::zoom(&bytes, &Zoom { part: part(input), area, times, from, look: look(input) })
             }
             _ => self.say(&reader, tool, input).map(|text| vec![Shown::Text(text)]),
         }
+    }
+
+    /// A scan by its address, or one that a page or a list leads to
+    fn scan(&self, input: &Value, part: usize) -> Result<Vec<Shown>, String> {
+        let again = input["again"].as_bool().unwrap_or(false);
+        let page = web::open(&self.tree(), text(input, "url"), again)?;
+        let shown = |page: &web::Page, part: usize| match look(input) {
+            look if look == Look::default() || page.is_web_page() => web::show(page, part, text(input, "find")),
+            look => {
+                let bytes = std::fs::read(&page.body).map_err(|e| format!("Could not read the picture: {e}"))?;
+                web::show_clearer(&bytes, part, look)
+            }
+        };
+        if input["part"].is_null()
+            && text(input, "find").is_empty()
+            && let Some(list) = web::gallery(&page)?
+        {
+            return Ok(vec![Shown::Text(list)]);
+        }
+        let listed = match web::listed_scan(&page, part)? {
+            None => web::gallery_scan(&self.tree(), &page, part, again)?,
+            listed => listed,
+        };
+        let Some((url, scans)) = listed else {
+            return shown(&page, part);
+        };
+        if !text(input, "find").is_empty() {
+            return Err("This book is only pictures, and only text can be searched.".into());
+        }
+        let scan = web::open(&self.tree(), &url, again)?;
+        let about = format!("Page {} of {scans}. Its own address, for `zoom` and as evidence: {url}", part);
+        Ok([vec![Shown::Text(about)], shown(&scan, 1)?].into_iter().flatten().collect())
     }
 
     /// A file that was attached for the AI, or that belongs to a source
@@ -554,8 +659,14 @@ impl Server {
     /// The tools that answer with a text
     fn say(&self, reader: &Reader, tool: &str, input: &Value) -> Result<String, String> {
         match tool {
+            "search_tree" => reader.search(text(input, "words")),
+            "tree_origins" => Ok(reader.origins()),
+            "name_variants" => reader.variants(text(input, "name")),
             "find_people" => Ok(reader.find_people(text(input, "words"))),
-            "read_person" => reader.person(text(input, "id")),
+            "read_person" => {
+                let generations = input["generations"].as_u64().unwrap_or(0) as usize;
+                reader.person(text(input, "id"), generations, &proposals::list(&self.tree()))
+            }
             "check_tree" => Ok(format!("{}\n\n{}", reader.overview(), reader.check())),
             "next_people" => reader.next_people(text(input, "from"), &proposals::list(&self.tree())),
             "read_progress" => Ok(format!("{}{}", named(reader), reader.progress(&proposals::list(&self.tree()))?)),
@@ -579,6 +690,16 @@ impl Server {
             "read_notes" => reader.notes(text(input, "title")),
             "propose" => self.keep(&proposal(reader, input)?),
             "start_task" => self.task(text(input, "task"), text(input, "person")),
+            "read_activity" => {
+                let from = input["from"].as_u64().unwrap_or(1) as usize;
+                activity::told(&self.tree(), text(input, "words"), text(input, "id"), from)
+            }
+            "give_feedback" => {
+                let (kind, tool) = (text(input, "kind"), text(input, "tool"));
+                feedback::give(&reader.project, &self.client.borrow(), kind, tool, text(input, "text"))?;
+                Ok("Kept for the user, who can copy it in Heartwood under Research, Activity. Tell them in one line."
+                    .into())
+            }
             "write_note" => write_note(&self.tree(), text(input, "title"), text(input, "text")),
             _ => Err(format!("There is no tool \"{tool}\".")),
         }
@@ -601,7 +722,14 @@ impl Server {
             return Ok(format!("{}\n{task}", skills::ELSEWHERE));
         }
         let reader = Reader::open(&self.tree())?;
-        let state = if name == "tree" { reader.progress(&proposals::list(&self.tree()))? } else { reader.overview() };
+        let mut state = match name {
+            "tree" => reader.progress(&proposals::list(&self.tree()))?,
+            _ => reader.overview(),
+        };
+        // to choose places to search, right after an import
+        if name == "suggest" || name == "tree" && reader.project.resources.is_empty() {
+            state += &format!("\n\n{}", reader.origins());
+        }
         Ok(format!("{}\n{task}\n\n{}{state}\n\nResources:\n{}", skills::RULES, named(&reader), reader.resources()?))
     }
 
@@ -737,12 +865,7 @@ impl Server {
         let lines = proposals::list(&self.tree()).into_iter().map(|p| {
             let person = Some(p.person).filter(|id| !id.is_empty());
             let facts: Vec<String> = p.facts.iter().map(|fact| format!("{}: {}", fact.key, fact.new)).collect();
-            let state = match p.state {
-                State::Waiting => "waiting",
-                State::Accepted => "accepted",
-                State::Rejected => "rejected by the user",
-                State::Undone => "accepted, then undone by the user",
-            };
+            let state = p.state.told();
             let person = match &p.resource {
                 Some(resource) => format!("the resource {}", resource.title),
                 None => person.unwrap_or_else(|| "someone new".into()),
@@ -776,6 +899,31 @@ fn tools_elsewhere() -> Value {
         }
     }
     tools
+}
+
+fn look(input: &Value) -> Look {
+    Look { turn: input["turn"].as_u64().unwrap_or(0), contrast: input["contrast"].as_bool().unwrap_or(false) }
+}
+
+/// One scan after the other, from `part` to `until`
+fn several(input: &Value, one: impl Fn(usize) -> Result<Vec<Shown>, String>) -> Result<Vec<Shown>, String> {
+    let first = part(input);
+    let mut shown = one(first)?;
+    let last = input["until"].as_u64().unwrap_or(0).min(first as u64 + SCANS as u64 - 1) as usize;
+    // a text says itself how it goes on
+    if !shown.iter().any(|shown| matches!(shown, Shown::Picture(_))) {
+        return Ok(shown);
+    }
+    for part in first + 1..=last {
+        match one(part) {
+            Ok(more) => shown.extend(more),
+            Err(e) => {
+                shown.push(Shown::Text(e));
+                break;
+            }
+        }
+    }
+    Ok(shown)
 }
 
 fn part(input: &Value) -> usize {
@@ -1214,6 +1362,58 @@ mod tests {
 
         assert!(call(&server, "write_note", json!({"title": "../a: b", "text": "Looked."})).1);
         assert_eq!(std::fs::read_dir(dir.path().join("research")).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn remembers_and_gives_feedback() {
+        let (dir, server) = server();
+        let tree = dir.path();
+        let family = call(&server, "read_person", json!({"id": "Rose Oakley", "generations": 2})).0;
+        assert!(family.contains("Ancestors, generation 2:") && family.contains("child of "), "{family}");
+        let file = tree.join("people/Rose Oakley.md");
+        let text = std::fs::read_to_string(&file).unwrap().replacen("---\n", "---\nnickname: Rosie\n", 1);
+        std::fs::write(file, text).unwrap();
+        assert!(call(&server, "read_person", json!({"id": "Rose Oakley"})).0.contains("nickname: Rosie\n"));
+
+        assert!(!call(&server, "read_person", json!({"id": "Rose Nobody"})).1);
+        let asked = call(&server, "read_activity", json!({"words": "rose nobody"})).0;
+        assert!(asked.starts_with("1 requests") && asked.contains("failed: There is nobody"), "{asked}");
+        let id = asked.rsplit_once('[').unwrap().1.trim_end_matches(']');
+        assert!(call(&server, "read_activity", json!({"id": id})).0.contains("Answer:\nThere is nobody"));
+        assert!(call(&server, "read_activity", json!({"from": 3})).0.contains("1 from number 3"));
+
+        let given = json!({"kind": "missing", "tool": "split", "text": "Rose Oakley is on a page that I had to cut."});
+        assert!(call(&server, "give_feedback", given).0.starts_with("Kept"));
+        assert!(!call(&server, "give_feedback", json!({"kind": "missing"})).1);
+        let kept = feedback::report(&feedback::list(tree));
+        assert!(kept.contains("[failed call, read_person] There is nobody called \"…\""), "{kept}");
+        assert!(kept.contains("[missing, split] … … is on a page") && !kept.contains("Rose"), "{kept}");
+
+        // after an import, the AI learns where to look for places to search
+        assert!(call(&server, "start_task", json!({"task": "tree"})).0.contains("- Arras, France: 1"));
+    }
+
+    #[test]
+    fn many_scans_at_once() {
+        let (_dir, server) = server();
+        let head = |kind: &str| format!("200 OK\r\nContent-Type: {kind}\r\n");
+        let index = "<a href=/1.jpg><img src=/t/1.jpg></a><a href=/2.jpg><img src=/t/2.jpg></a>";
+        let (site, _) = web::tests::website(vec![
+            ("/", head("text/html"), index.into()),
+            ("/1.jpg", head("image/jpeg"), web::tests::jpeg(300, 200)),
+            ("/2.jpg", head("image/jpeg"), web::tests::jpeg(300, 200)),
+        ]);
+        let list = call(&server, "open_scan", json!({"url": site}));
+        assert!(list.1 && list.0.contains("shows 2 scans"), "{}", list.0);
+        let all = json!({"url": site, "part": 1, "until": 9, "turn": 90, "contrast": true});
+        let shown = server.call("open_scan", &all).unwrap();
+        let text = |i: usize| if let Shown::Text(text) = &shown[i] { text.clone() } else { String::new() };
+        assert!(text(0).contains(&format!("as evidence: {site}/1.jpg")), "{}", text(0));
+        assert!(text(1).contains("200 × 300"), "{}", text(1));
+        let pictures = shown.iter().filter(|shown| matches!(shown, Shown::Picture(_))).count();
+        assert_eq!((pictures, text(shown.len() - 1)), (2, "This page shows only 2 scans.".into()));
+        let zoomed = json!({"url": format!("{site}/1.jpg"), "area": [0, 0, 50, 100], "turn": 270});
+        assert!(call(&server, "zoom", zoomed).0.contains("Turned by 270"));
     }
 
     #[test]

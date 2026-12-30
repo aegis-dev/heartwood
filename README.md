@@ -95,7 +95,9 @@ The third view, "Research", shows how far the work is:
   enough for all three. The AI then proposes the badge, or you click "Mark as verified". "Parents not
   found yet" marks where the tree can grow.
 - "Needs you" has the questions that only you can answer, the proposals, and where the last session ended.
-- "Activity" lists each request of the AI as it happens, with what it asked and what Heartwood answered.
+- "Activity" lists each request of the AI as it happens, with what it asked and what Heartwood answered. If the AI misses
+  something in Heartwood or a request fails, this is noted at the top, with a button to copy it for a bug report. Nothing is
+  sent, and names from your tree are taken out, but read it first.
 - Click someone to see what is proven about them, where the AI looked, what it did not find, and what comes next.
 - "Searched" has the places that were searched, and those that were not yet.
 
