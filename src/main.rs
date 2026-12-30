@@ -5,7 +5,6 @@ mod app;
 mod attach;
 #[cfg(test)]
 mod broken;
-mod browser;
 mod convert;
 mod dates;
 mod decide;

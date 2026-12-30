@@ -294,14 +294,18 @@ impl Reader {
     }
 
     pub fn resources(&self) -> Result<String, String> {
-        let lines = self.project.resources.iter().map(|r| {
+        let resources = &self.project.resources;
+        let closed = web::closed(&self.project.path, resources);
+        let lines = resources.iter().zip(closed).map(|(r, closed)| {
             let note = project::note(&project::file(&self.project.path, RESOURCES, &r.id)?)?;
             let url = r.url.as_deref().unwrap_or("no web address");
             let covers = r.covers.as_deref().unwrap_or("not said what");
-            let login = match r.login || web::by_hand(url) {
-                true if web::signs_in(r) => "\nIt needs the user's account: `open_page` says what to do.",
-                true => "\nOnly the user can open it.",
-                false => "",
+            let login = match (closed, r.login) {
+                (true, _) => "\nIt forbids programs or AI: only the user can open it, also in the browser.",
+                (_, true) => {
+                    "\nIt needs the user's account, so it works only in the user's browser where they are signed in."
+                }
+                _ => "",
             };
             Ok(format!("{}: {url}\nCovers: {covers}{login}\n{}", r.title, note))
         });

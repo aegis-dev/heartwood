@@ -124,19 +124,22 @@ Living people:
 
 Websites:
 
-- The AI opens only the websites that you list as resources: indexes of births and marriages, death records, photos of
-  graves. It asks for some if there are none, and can propose more. This holds for Heartwood's tools. Your AI app may have a
-  web search of its own.
-- It keeps to a site's `robots.txt` and waits between pages. A page that works only with scripts is opened in the Edge or
-  Chrome of the computer, without a window and without your sign-ins.
-- Sites that forbid AI, such as metrikai.lt, stay closed. Sites whose terms forbid programs, such as FamilySearch, are for
-  you to open: download the page and attach it.
-- A resource that needs your account is opened only if your AI app can use your own browser, as Claude can with
-  [Claude in Chrome](https://claude.ai/chrome). It is told to ask you first, to stay on that site and only to read.
+- Your AI app opens websites itself: first with its own tool for fetching pages, and if that fails in your browser, as Claude
+  can with [Claude in Chrome](https://claude.ai/chrome), which works in Edge too. Without such a tool it tells you what to look
+  for, and you attach the page.
+- It begins with the resources that you list: indexes of births and marriages, death records, photos of graves. It may
+  search elsewhere too, and proposes good places for your list.
+- Heartwood opens only scans and books by their address, in formats that other tools often can't read, such as DjVu and the
+  viewers of archives. It keeps a copy, waits between requests and respects the site's `robots.txt`.
+- Sites that forbid programs or AI, such as metrikai.lt, FamilySearch and Geni, are for you to open. The AI is told to leave
+  them alone in your browser too.
+- A resource that needs your account works only in your browser, where you are signed in. The AI is told only to search and
+  read there.
+- What it does on websites is not in the list of requests. It writes down where it searched, under "Searched".
 
 What is kept:
 
-- Proposals, the list of requests and the pages that were fetched stay on the computer, in `heartwood/trees` in the local
+- Proposals, the list of requests and the scans that were fetched stay on the computer, in `heartwood/trees` in the local
   application data (`%LOCALAPPDATA%` on Windows). Preferences, "Storage", shows how much was fetched and clears it.
 - The research about each person goes to `research/` in the tree. A scan that proves an accepted fact is copied into the tree,
   and of a book only the page.
@@ -189,9 +192,7 @@ claude mcp add --scope user heartwood-research -- path/to/heartwood --mcp --docu
 - The AI tells you what to change, with the evidence, and you enter it into your tree. MyHeritage and Geni forbid AI in
   an account, your own included, so it does not open them. On MyHeritage the export is under "Family tree", "Manage
   Trees".
-- There is no list of resources, so any public website can be opened that its `robots.txt` leaves open to programs and
-  AI. Sites whose terms forbid programs stay for you to open. Your AI app asks you before it uses a tool, as you
-  have set it there.
+- There is no list of resources. Websites are opened as described above.
 - What was fetched, and a converted copy of an exported tree, stay on the computer. Preferences, "Storage", clears them
   under "Without a project".
 
@@ -254,7 +255,7 @@ file: media/Kaunas 1902.pdf
 Page 12, entry 48. The ink is faded.
 ```
 
-A place to search. With `login: true` it needs your account, and an AI opens it only in your browser and if you allow that:
+A place to search. With `login: true` it needs your account, and an AI can use it only in your browser:
 
 ```markdown
 ---

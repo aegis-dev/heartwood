@@ -149,7 +149,7 @@ pub fn doing(tool: &str) -> &str {
         "read_source" => "Read a source",
         "list_resources" => "Looked at the resources",
         "suggest_resource" => "Suggested a place to search",
-        "open_page" => "Opened a page",
+        "open_scan" => "Opened a scan",
         "zoom" => "Zoomed in on the writing",
         "read_guide" => "Read about a region's records",
         "list_documents" => "Looked at the documents",

@@ -343,7 +343,7 @@ impl Preferences {
     }
 
     fn storage(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let about = "Pages, pictures and documents that the AI looked at are kept on this computer, so that no website is \
+        let about = "Scans and books that the AI looked at are kept on this computer, so that no website is \
                      asked twice. Clearing them frees the space. Your trees, the scans in them, the research and the proposals stay.";
         let about = div().text_color(cx.theme().muted_foreground).child(about);
         let clear = |view: &mut Self, dirs: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>| {

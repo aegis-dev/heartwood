@@ -1,8 +1,10 @@
 //! What the AI is told: the rules for all work, how to go about each task, and guides that it opens when it needs them.
 
-pub const RULES: &str = concat!(include_str!("skills/rules.md"), include_str!("skills/project.md"));
+pub const RULES: &str =
+    concat!(include_str!("skills/rules.md"), include_str!("skills/web.md"), include_str!("skills/project.md"));
 /// The same for a tree that is not in Heartwood
-pub const ELSEWHERE: &str = concat!(include_str!("skills/rules.md"), include_str!("skills/elsewhere.md"));
+pub const ELSEWHERE: &str =
+    concat!(include_str!("skills/rules.md"), include_str!("skills/web.md"), include_str!("skills/elsewhere.md"));
 
 /// Knowledge about the records of a region: a name, what it covers, the text
 pub const GUIDES: [(&str, &str, &str); 1] = [(

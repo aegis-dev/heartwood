@@ -91,7 +91,7 @@ impl App {
                 .child(part(
                     "Resources",
                     "Where to search for what is not known yet: indexes of births and marriages, death records, photos \
-                     of graves, archives. An AI opens only the websites that are listed here.",
+                     of graves, archives. An AI begins with the websites that are listed here.",
                     resource.on_click(cx.listener(|app, _, window, cx| app.new_resource(window, cx))),
                 ))
                 .child(part(
@@ -187,12 +187,9 @@ impl App {
             facts.push(fact("Covers", div().child(covers.clone()), cx));
         }
         let who = match &resource.url {
-            Some(url) if !resource.login && !web::by_hand(url) => {
-                "The AI can open its pages, slowly and as the site allows it."
-            }
+            Some(url) if !resource.login && !web::by_hand(url) => "The AI can search it, as far as the site allows it.",
             Some(_) if web::signs_in(resource) => {
-                "It needs your account. An AI that can use your browser asks before it does so here. Otherwise it says what \
-                 to look for."
+                "It needs your account. An AI that can use your browser can search it when you are signed in there."
             }
             _ => "Only you can open it. The AI will say what to look for there, and can read what you download.",
         };

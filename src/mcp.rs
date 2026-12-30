@@ -104,12 +104,7 @@ const WRITE: [&str; 4] = ["propose", "suggest_resource", "write_note", "log_rese
 /// These read a tree, which can also be a GEDCOM file
 const READ_TREE: [&str; 6] = ["find_people", "read_person", "check_tree", "next_people", "list_sources", "read_source"];
 /// What is said differently without a tree
-const ELSEWHERE: [(&str, &str); 3] = [
-    (
-        "open_page",
-        "Open a web page, a picture, a book (PDF, DjVu, TIFF or an IIIF manifest), a Word file or a spreadsheet on a public \
-         site that allows it. Texts come as Markdown, scans as pictures. Pages are kept, so opening one again costs nothing.",
-    ),
+const ELSEWHERE: [(&str, &str); 2] = [
     (
         "list_documents",
         "The files in the folder that the user chose for documents and exported trees. With words, only those that have \
@@ -138,17 +133,6 @@ impl Server {
         }
     }
 }
-
-/// For a site where the user is signed in
-const BROWSER: &str = "\
-This site needs the user's sign-in. If you have a tool that works in the user's own browser, such as Claude in Chrome, \
-ask once whether you may use it for this site. If not, tell the user what to look for there and to give you the files.
-- Work in a tab of your own and close it at the end.
-- Stay on this site. Search, open and read only: never write to anyone, order, pay, or change anything in the account.
-- Go slowly, a page every few seconds.
-- If nobody is signed in, do not try to sign in. Ask the user to do it and to tell you to go on. While the user is away,
-  leave that as a question with `log_research` and go on without the site.
-- As evidence give the address. Ask the user to save a scan that proves something and to give it to you in Heartwood.";
 
 const START_ELSEWHERE: &str = "\
 - When the user wants to check their tree, verify someone, find relatives, read a document or get places to search, call
@@ -236,7 +220,7 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": properties, "required": required},
             // proposing leaves the tree as it is too
             "annotations": {"readOnlyHint": !WRITE.contains(&name),
-                "destructiveHint": false, "openWorldHint": name == "open_page"},
+                "destructiveHint": false, "openWorldHint": name == "open_scan"},
         })
     };
     let area = json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description":
@@ -282,15 +266,14 @@ fn tools() -> Value {
         ),
         tool(
             "list_resources",
-            "The places where the user lets you search, with what they cover and how to use them.",
+            "The places to search that the user knows, with what they cover and how to use them.",
             &[],
             json!({})
         ),
         tool(
-            "open_page",
-            "Open a web page, a picture, a book (PDF, DjVu, TIFF or an IIIF manifest), a Word file or a spreadsheet on the \
-            site of a resource. Texts come as Markdown, scans as pictures. Pages are kept, so opening one again costs \
-            nothing.",
+            "open_scan",
+            "Open a picture of a document or a book (PDF, DjVu, TIFF or an IIIF manifest) by its address on a website. Not \
+            for web pages: open those with your own tools. Scans are kept, so opening one again costs nothing.",
             &["url"],
             json!({"url": {"type": "string"}, "part": part, "find": find,
                 "again": {"type": "boolean", "description": "Fetch it anew instead of taking the kept one"}})
@@ -312,7 +295,7 @@ fn tools() -> Value {
             "zoom",
             "Read handwriting or small print: cuts an area of a picture or a page of a book into enlarged slices that overlap.",
             &["area"],
-            json!({"url": {"type": "string", "description": "A page that open_page has shown"},
+            json!({"url": {"type": "string", "description": "A picture or book, as for open_scan"},
                 "name": {"type": "string", "description": "Or a document, as for open_document"},
                 "part": part, "area": area,
                 "times": {"type": "number", "minimum": 3, "maximum": 10, "description": "How much larger, 3 if left out"},
@@ -320,7 +303,7 @@ fn tools() -> Value {
         ),
         tool(
             "suggest_resource",
-            "Propose another place to search. The user decides if you may use it.",
+            "Propose another place to search, for this and later conversations. The user decides if it is kept.",
             &["title", "url", "reason"],
             json!({"title": {"type": "string"}, "url": {"type": "string"},
                 "covers": {"type": "string", "description": "Any of births, marriages, deaths, graves, lists, other"},
@@ -509,23 +492,17 @@ impl Server {
                  user has opened another tree meanwhile, ask which one they want. Else give \"{name}\" as `tree`."
             ));
         }
-        let resources = self.elsewhere.is_none().then_some(&reader.project.resources[..]);
         match tool {
-            "open_page" => {
-                if self.elsewhere.is_none()
-                    && web::for_browser(&self.tree(), &reader.project.resources, text(input, "url"))?
-                {
-                    return Ok(vec![Shown::Text(BROWSER.into())]);
-                }
+            "open_scan" => {
                 let again = input["again"].as_bool().unwrap_or(false);
-                let page = web::open(&self.tree(), resources, text(input, "url"), again)?;
+                let page = web::open(&self.tree(), text(input, "url"), again)?;
                 let Some((url, scans)) = web::listed_scan(&page, part(input))? else {
                     return web::show(&page, part(input), text(input, "find"));
                 };
                 if !text(input, "find").is_empty() {
                     return Err("This book is only pictures, and only text can be searched.".into());
                 }
-                let scan = web::open(&self.tree(), resources, &url, again)?;
+                let scan = web::open(&self.tree(), &url, again)?;
                 let about =
                     format!("Page {} of {scans}. Its own address, for `zoom` and as evidence: {url}", part(input));
                 Ok([vec![Shown::Text(about)], web::show(&scan, 1, "")?].into_iter().flatten().collect())
@@ -537,7 +514,7 @@ impl Server {
             "zoom" => {
                 let path = match text(input, "url") {
                     "" => self.document(&reader, text(input, "name"))?,
-                    url => web::open(&self.tree(), resources, url, false)?.body,
+                    url => web::open(&self.tree(), url, false)?.body,
                 };
                 let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the picture: {e}"))?;
                 let area = input["area"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_f64()? as f32));
@@ -1065,7 +1042,7 @@ mod tests {
         assert!(!call(&server, "propose", json!({})).1);
         let task = call(&server, "start_task", json!({"task": "verify", "person": "Edith Marsh"}));
         assert!(task.1 && task.0.contains("The person: Edith Marsh") && !task.0.contains("The tree:"));
-        assert!(task.0.contains("Never open them"), "sites that forbid AI");
+        assert!(task.0.contains("forbid programs or AI"), "sites that forbid AI");
 
         // the user's folder, and nothing beside it
         assert_eq!(call(&server, "list_documents", json!({})).0, "Our tree.GED\nscans/34.jpg");
@@ -1090,15 +1067,16 @@ mod tests {
         std::fs::write(documents.join("Our tree.GED"), text).unwrap();
         assert!(read("read_person", json!({"id": "Judith Marsh"})).1);
 
-        // any public site, unless it forbids it
+        // scans of any public site, unless it forbids it
         let head = "200 OK\r\nContent-Type: text/html\r\n".to_string();
         let rules = b"User-agent: *\nDisallow: /closed".to_vec();
         let robots = ("/robots.txt", "200 OK\r\n".to_string(), rules);
         let (site, _) =
             web::tests::website(vec![robots, ("/a", head.clone(), b"Births".to_vec()), ("/closed", head, vec![])]);
-        assert_eq!(call(&server, "open_page", json!({"url": format!("{site}/a")})).0, "Births");
-        assert!(!call(&server, "open_page", json!({"url": format!("{site}/closed")})).1);
-        assert!(!call(&server, "open_page", json!({"url": "https://www.geni.com/"})).1);
+        let page = call(&server, "open_scan", json!({"url": format!("{site}/a")}));
+        assert!(!page.1 && page.0.contains("your own tool"), "{}", page.0);
+        assert!(!call(&server, "open_scan", json!({"url": format!("{site}/closed")})).1);
+        assert!(!call(&server, "open_scan", json!({"url": "https://www.geni.com/"})).1);
 
         let server = Server { elsewhere: Some(Elsewhere { documents: None }), ..server };
         assert!(call(&server, "list_documents", json!({})).0.contains("has not chosen"));
@@ -1246,11 +1224,10 @@ mod tests {
         let head = "200 OK\r\nContent-Type: image/jpeg\r\n".to_string();
         let (site, _) = web::tests::website(vec![("/34.jpg", head, scan.clone())]);
         let url = format!("{site}/34.jpg");
-        assert!(!call(&server, "open_page", json!({"url": url})).1);
         assert!(call(&server, "suggest_resource", json!({"title": "Hull", "url": site, "reason": "By year."})).1);
         proposals::accept(tree, proposals::list(tree).remove(0)).unwrap();
         assert!(call(&server, "list_resources", json!({})).0.contains("By year."));
-        assert!(call(&server, "open_page", json!({"url": url})).1);
+        assert!(call(&server, "open_scan", json!({"url": url})).1);
         assert!(
             call(&server, "zoom", json!({"url": url, "area": [0, 0, 50, 50]})).0.contains("3 times, slices 1 to 1")
         );
@@ -1286,7 +1263,7 @@ mod tests {
         assert_eq!(call(&server, "list_documents", json!({"words": "book"})).0, "Book.djvu");
         assert!(call(&server, "open_document", json!({"name": "Page.html"})).0.contains("Marsh"));
         assert!(call(&server, "open_document", json!({"name": "Page.html", "find": "mar"})).0.starts_with("1 places"));
-        assert!(!call(&server, "open_page", json!({"url": url, "find": "mar"})).1, "a picture has no text");
+        assert!(!call(&server, "open_scan", json!({"url": url, "find": "mar"})).1, "a picture has no text");
 
         assert!(call(&server, "read_source", json!({"id": "Hull 1926"})).0.contains("file: media/Hull 1926.jpg"));
         assert!(call(&server, "open_document", json!({"name": "media/Hull 1926.jpg"})).1);

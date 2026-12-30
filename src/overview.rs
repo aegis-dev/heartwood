@@ -481,7 +481,7 @@ impl App {
             let add = Button::new("add-resource").small().label("Add a resource");
             let add = add.on_click(cx.listener(|app, _, window, cx| app.new_resource(window, cx)));
             let suggest = "Suggest places where records of my family in Heartwood can be searched.";
-            let text = "The AI opens only websites that you list: an index of marriages, death records, photos of graves, an \
+            let text = "The AI begins with websites that you list: an index of marriages, death records, photos of graves, an \
                         archive. There are none yet.";
             card(cx)
                 .child(div().font_weight(FontWeight::BOLD).child("Where may the AI search?"))

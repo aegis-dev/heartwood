@@ -34,16 +34,15 @@ cargo fmt && cargo clippy
 - `src/extension.rs` packs this program as an extension for the Claude desktop app, and writes the setup for other apps.
   It works on the tree that is open in the window (`choose` in `src/mcp.rs`), and tools that write name their tree.
   A second one is for trees that are not in Heartwood: `--mcp --documents=folder`. `ONLY_IN_HEARTWOOD` in `src/mcp.rs` lists
-  the tools that it lacks, so a new tool is in both unless it is named there. `skills/rules.md` is for both,
+  the tools that it lacks, so a new tool is in both unless it is named there. `skills/rules.md` and `skills/web.md` are for both,
   `skills/project.md` and `skills/elsewhere.md` for one each.
   The steps for installing it are under Integrations in `src/preferences.rs`; one more app gets a line in `PROGRAMS`.
 - `src/notice.rs` says once what an AI sees and where it goes. There is no choice in it: living people are treated like all
   others, here and in the export.
 - `src/attach.rs` takes in the files and folders that the user gives to the AI.
-- `src/web.rs` fetches pages for the AI and keeps them: only from the sites under resources/, if there is a tree,
-  and by their robots.txt. It also shows documents, with `src/convert.rs`, which turns web pages and office files into
-  Markdown, and `src/pdf.rs`, which reads and draws PDF pages.
-- `src/browser.rs` runs the computer's own browser without a window for pages that need scripts.
+- `src/web.rs` fetches scans and books for the AI and keeps them, by the sites' robots.txt. Web pages are not its business:
+  the AI opens them with its own tools, as `skills/web.md` says. It also shows documents, with `src/convert.rs`, which turns
+  saved web pages and office files into Markdown, and `src/pdf.rs`, which reads and draws PDF pages.
 - `vendor/djvu-jb2` is a published crate with a higher size limit; its README says when it can go.
 - `src/settings.rs` keeps the settings and says where local data goes, `src/preferences.rs` is the popup where all of them are changed, by category.
 - `src/kin.rs` (who is related and who is shown), `src/layout.rs` (where) and `src/dates.rs` know nothing of the screen.
