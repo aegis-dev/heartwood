@@ -40,8 +40,10 @@ cargo fmt && cargo clippy
 - `src/notice.rs` says once what an AI sees and where it goes. There is no choice in it: living people are treated like all
   others, here and in the export.
 - `src/attach.rs` takes in the files and folders that the user gives to the AI.
-- `src/web.rs` fetches scans and books for the AI and keeps them, by the sites' robots.txt. Web pages are not its business:
-  the AI opens them with its own tools, as `skills/web.md` says. It also shows documents, with `src/convert.rs`, which turns
+- `src/web.rs` fetches scans and books for the AI and keeps them, following robots.txt for its own requests. It does not
+  classify sites as anti-AI or tell the AI to skip a site: `skills/web.md` has the agent try its fetch tool and then a
+  browser before asking the user. Web pages are not its business: the AI opens them with its own tools. It also shows
+  documents, with `src/convert.rs`, which turns
   saved web pages and office files into Markdown, and `src/pdf.rs`, which reads and draws PDF pages.
 - `vendor/djvu-jb2` is a published crate with a higher size limit; its README says when it can go.
 - `src/settings.rs` keeps the settings and says where local data goes, `src/preferences.rs` is the popup where all of them are changed, by category.

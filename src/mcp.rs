@@ -273,7 +273,8 @@ fn tools() -> Value {
         tool(
             "open_scan",
             "Open a picture of a document or a book (PDF, DjVu, TIFF or an IIIF manifest) by its address on a website. Not \
-            for web pages: open those with your own tools. Scans are kept, so opening one again costs nothing.",
+            for web pages: open those with your own tools. If Heartwood cannot fetch it, try the address with your own \
+            fetch tool or a browser before asking the user. Scans are kept, so opening one again costs nothing.",
             &["url"],
             json!({"url": {"type": "string"}, "part": part, "find": find,
                 "again": {"type": "boolean", "description": "Fetch it anew instead of taking the kept one"}})
@@ -797,7 +798,7 @@ fn new_resource(reader: &Reader, input: &Value) -> Result<Proposal, String> {
     if reader.project.resources.iter().any(|r| r.url.as_ref() == Some(&url)) {
         return Err("This is a resource already.".into());
     }
-    let login = input["login"].as_bool().unwrap_or(false) || web::by_hand(&url);
+    let login = input["login"].as_bool().unwrap_or(false);
     Ok(Proposal {
         resource: Some(NewResource { title, url, covers: clean(text(input, "covers")), login }),
         reason: text(input, "reason").trim().to_string(),
@@ -1042,7 +1043,7 @@ mod tests {
         assert!(!call(&server, "propose", json!({})).1);
         let task = call(&server, "start_task", json!({"task": "verify", "person": "Edith Marsh"}));
         assert!(task.1 && task.0.contains("The person: Edith Marsh") && !task.0.contains("The tree:"));
-        assert!(task.0.contains("forbid programs or AI"), "sites that forbid AI");
+        assert!(task.0.contains("Claude in Chrome") && task.0.contains("Lightpanda"), "browser before the user");
 
         // the user's folder, and nothing beside it
         assert_eq!(call(&server, "list_documents", json!({})).0, "Our tree.GED\nscans/34.jpg");
@@ -1067,7 +1068,7 @@ mod tests {
         std::fs::write(documents.join("Our tree.GED"), text).unwrap();
         assert!(read("read_person", json!({"id": "Judith Marsh"})).1);
 
-        // scans of any public site, unless it forbids it
+        // scans of any public site; robots.txt still governs Heartwood's own requests
         let head = "200 OK\r\nContent-Type: text/html\r\n".to_string();
         let rules = b"User-agent: *\nDisallow: /closed".to_vec();
         let robots = ("/robots.txt", "200 OK\r\n".to_string(), rules);
@@ -1075,8 +1076,8 @@ mod tests {
             web::tests::website(vec![robots, ("/a", head.clone(), b"Births".to_vec()), ("/closed", head, vec![])]);
         let page = call(&server, "open_scan", json!({"url": format!("{site}/a")}));
         assert!(!page.1 && page.0.contains("your own tool"), "{}", page.0);
-        assert!(!call(&server, "open_scan", json!({"url": format!("{site}/closed")})).1);
-        assert!(!call(&server, "open_scan", json!({"url": "https://www.geni.com/"})).1);
+        let closed = call(&server, "open_scan", json!({"url": format!("{site}/closed")}));
+        assert!(!closed.1 && closed.0.contains("browser"), "{}", closed.0);
 
         let server = Server { elsewhere: Some(Elsewhere { documents: None }), ..server };
         assert!(call(&server, "list_documents", json!({})).0.contains("has not chosen"));

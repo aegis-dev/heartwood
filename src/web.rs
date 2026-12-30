@@ -3,7 +3,7 @@
 
 use crate::convert;
 use crate::pdf;
-use crate::project::{Resource, ending, fold};
+use crate::project::{ending, fold};
 use crate::research::hash;
 use crate::settings::local_dir;
 use djvu_rs::{DjVuDocument, djvu_render::RenderOptions, djvu_render::render_pixmap};
@@ -41,12 +41,6 @@ const FINDS: usize = 40;
 /// How many slices of a picture are shown at once
 const SLICES: usize = 6;
 
-/// What the programs are called that open pages when someone asks an AI, in the robots.txt of sites
-const AIS: [&str; 5] = ["claude", "anthropic", "chatgpt-user", "perplexity-user", "mistralai-user"];
-
-/// Sites whose terms forbid programs to fetch pages. The user can download from them and attach the file.
-const BY_HAND: [&str; 5] = ["familysearch.org", "ancestry.com", "myheritage.com", "geni.com", "findagrave.com"];
-
 pub const AGENT: &str = concat!("Heartwood/", env!("CARGO_PKG_VERSION"), " (family tree app)");
 
 /// Something fetched, with its bytes in a file beside it
@@ -82,47 +76,13 @@ pub fn site_of(url: &str) -> Option<String> {
     Url::parse(url).ok().and_then(|url| site(&url))
 }
 
-pub fn by_hand(url: &str) -> bool {
-    site_of(url).is_some_and(|site| BY_HAND.iter().any(|whole| within(&site, whole)))
-}
-
 /// May this address be opened for the AI?
 fn allowed(url: &Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         return Err("Only plain web addresses can be opened.".into());
     }
-    let site = site(url).ok_or("This address has no site.")?;
-    if by_hand(url.as_str()) {
-        return Err(format!(
-            "{site} forbids programs, also in the user's browser. Say exactly what to look for, and ask the user to \
-             download it and attach the files or their folder."
-        ));
-    }
+    site(url).ok_or("This address has no site.")?;
     Ok(())
-}
-
-/// Does a site need the user's account, without forbidding programs?
-pub fn signs_in(resource: &Resource) -> bool {
-    resource.login && resource.url.as_deref().is_some_and(|url| !by_hand(url))
-}
-
-/// Which of the resources forbid programs or AI, by their terms or their robots.txt
-pub fn closed(tree: &Path, resources: &[Resource]) -> Vec<bool> {
-    let forbids = |r: &Resource| {
-        let Some(url) = r.url.as_deref().and_then(|url| address(url).ok()) else { return false };
-        let open = || {
-            public(&url)?;
-            let dir = site_dir(tree, &url)?;
-            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            Ok::<_, String>(robots(&dir, &url).allows(&url))
-        };
-        by_hand(url.as_str()) || open() == Ok(false)
-    };
-    // each is asked once a day, and a slow one should not hold up the others
-    std::thread::scope(|scope| {
-        let asked: Vec<_> = resources.iter().map(|r| scope.spawn(move || forbids(r))).collect();
-        asked.into_iter().map(|asked| asked.join().unwrap_or(false)).collect()
-    })
 }
 
 /// Trees can come from other people, and must not lead the AI into the user's own network
@@ -225,7 +185,8 @@ pub fn open(tree: &Path, url: &str, again: bool) -> Result<Page, String> {
         let robots = robots(&dir, &at);
         if !robots.allows(&at) {
             return Err(format!(
-                "{at} asks programs not to open this, so not in the user's browser either. The user can look at it."
+                "{at} does not allow Heartwood to fetch it. Try it with your own browser tools before asking the user to \
+                 open it."
             ));
         }
         wait(&dir, robots.pause);
@@ -266,9 +227,8 @@ fn wait(dir: &Path, pause: Duration) {
 // ---------- robots.txt ----------
 
 struct Robots {
-    /// Whether a rule allows, and its pattern. First those for every program, then those for the AIs that open pages for
-    /// people: a site that turns one away has to be respected, although Heartwood does the asking.
-    rules: [Vec<(bool, String)>; 2],
+    /// Whether a rule allows, and its pattern, for every program
+    rules: Vec<(bool, String)>,
     pause: Duration,
 }
 
@@ -287,8 +247,8 @@ fn robots(dir: &Path, url: &Url) -> Robots {
 
 impl Robots {
     fn read(text: &str) -> Self {
-        let mut robots = Robots { rules: Default::default(), pause: PAUSE };
-        let (mut ours, mut naming) = ([false; 2], false);
+        let mut robots = Robots { rules: Vec::new(), pause: PAUSE };
+        let (mut ours, mut naming) = (false, false);
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or_default();
             let Some((key, value)) = line.split_once(':') else { continue };
@@ -296,19 +256,16 @@ impl Robots {
             if key == "user-agent" {
                 // several names can share the rules below them
                 let name = value.to_lowercase();
-                let named = [name == "*" || name == "heartwood", AIS.iter().any(|ai| name.contains(ai))];
-                ours = [0, 1].map(|i| named[i] || naming && ours[i]);
+                ours = (name == "*" || name == "heartwood") || naming && ours;
                 naming = true;
                 continue;
             }
             naming = false;
             match key.as_str() {
-                "allow" | "disallow" if !value.is_empty() => {
-                    for (rules, _) in robots.rules.iter_mut().zip(ours).filter(|(_, ours)| *ours) {
-                        rules.push((key == "allow", value.to_string()));
-                    }
+                "allow" | "disallow" if !value.is_empty() && ours => {
+                    robots.rules.push((key == "allow", value.to_string()));
                 }
-                "crawl-delay" if ours.contains(&true) => {
+                "crawl-delay" if ours => {
                     let seconds = value.parse::<f32>().ok().filter(|s| (0.0..=3600.0).contains(s)).unwrap_or(0.0);
                     robots.pause = Duration::from_secs_f32(seconds).clamp(robots.pause, LONGEST_PAUSE);
                 }
@@ -326,10 +283,8 @@ impl Robots {
             let pattern = regex::escape(pattern.trim_end_matches('$')).replace("\\*", ".*");
             Regex::new(&format!("^{pattern}{end}")).is_ok_and(|pattern| pattern.is_match(path))
         };
-        self.rules.iter().all(|rules| {
-            let rules = rules.iter().filter(|(_, pattern)| fits(pattern));
-            rules.max_by_key(|(allow, pattern)| (pattern.len(), *allow)).is_none_or(|(allow, _)| *allow)
-        })
+        let rules = self.rules.iter().filter(|(_, pattern)| fits(pattern));
+        rules.max_by_key(|(allow, pattern)| (pattern.len(), *allow)).is_none_or(|(allow, _)| *allow)
     }
 }
 
@@ -358,7 +313,8 @@ fn scans_on(page: &str) -> String {
     let links = LINK.captures_iter(page).map(|link| link.get(1).expect("it is in the pattern").as_str());
     let mut scans: Vec<&str> = links.filter(|url| is_scan(url)).collect();
     scans.dedup();
-    let text = "This is a web page and not a scan. Read it with your own tool for web pages, or in the user's browser.";
+    let text = "This is a web page and not a scan. Open it with your own tools for web pages: first your fetch tool, then \
+                a browser such as Claude in Chrome (also in Edge) or Lightpanda if fetching fails, before asking the user.";
     match scans.len() {
         0 => text.into(),
         n => format!("{text} These {n} pictures and books are on it:\n{}", scans[..n.min(100)].join("\n")),
@@ -773,10 +729,6 @@ pub mod tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
-    pub fn resource(url: &str) -> Resource {
-        Resource { id: "A".into(), title: "A".into(), url: Some(url.into()), ..Default::default() }
-    }
-
     /// A small website: paths with their answers. Returns its address and the paths that were asked for.
     pub fn website(pages: Vec<(&'static str, String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -820,7 +772,6 @@ pub mod tests {
             ("/1.jpg", picture.clone(), jpeg(300, 300)),
             ("/old", "302 Found\r\nLocation: /1.jpg#top\r\n".into(), vec![]),
             ("/large", picture, vec![0; LARGEST_FILE as usize + 1]),
-            ("/away", "302 Found\r\nLocation: https://www.geni.com/\r\n".into(), vec![]),
         ]);
         let open = |path: &str| open(dir.path(), &format!("{site}{path}"), false);
         for _ in 0..2 {
@@ -833,14 +784,10 @@ pub mod tests {
             "{told}"
         );
         assert_eq!(fs::read(open("/old").unwrap().body).unwrap(), jpeg(300, 300));
-        assert!(open("/away").unwrap_err().contains("forbids programs"));
-        assert!(open("/private/1").unwrap_err().contains("asks programs"));
+        assert!(open("/private/1").unwrap_err().contains("browser"));
         assert!(open("/none").unwrap_err().contains("404"));
         assert!(open("/large").unwrap_err().contains("larger than"));
 
-        let resources = ["/", "/private/2"].map(|path| resource(&format!("{site}{path}")));
-        assert_eq!(closed(dir.path(), &resources), [false, true]);
-        assert_eq!(closed(dir.path(), &[resource("https://www.geni.com")]), [true]);
         clear(&local_dir(dir.path()).unwrap()).unwrap();
         assert!(kept(dir.path(), &site).is_none());
     }
@@ -848,12 +795,9 @@ pub mod tests {
     #[test]
     fn which_sites() {
         let allowed = |url: &str| allowed(&address(url).unwrap()).is_ok();
-        assert!(allowed("https://example.org/b") && !allowed("https://www.geni.com/"));
+        assert!(allowed("https://example.org/b") && allowed("https://www.geni.com/"));
         assert!(!allowed("https://a:b@example.org/") && !allowed("file:///etc/passwd"));
         assert!(within("scans.example.org", "example.org") && !within("badexample.org", "example.org"));
-        let login = |url| Resource { login: true, ..resource(url) };
-        assert!(signs_in(&login("https://example.org")) && !signs_in(&login("https://www.geni.com")));
-        assert!(!signs_in(&resource("https://example.org")));
     }
 
     #[test]
@@ -868,8 +812,9 @@ pub mod tests {
         assert_eq!(robots.pause, Duration::from_secs(10));
         assert_eq!(Robots::read("").pause, PAUSE);
         let page = Url::parse("https://example.org/x").unwrap();
-        assert!(!Robots::read("User-agent: *\nAllow: /\n\nUser-agent: ClaudeBot\nDisallow: /").allows(&page));
+        assert!(Robots::read("User-agent: *\nAllow: /\n\nUser-agent: ClaudeBot\nDisallow: /").allows(&page));
         assert!(Robots::read("User-agent: *\nAllow: /\n\nUser-agent: GPTBot\nDisallow: /").allows(&page));
+        assert!(Robots::read("User-agent: ClaudeBot\nDisallow: /").allows(&page));
     }
 
     #[test]

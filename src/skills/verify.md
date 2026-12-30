@@ -9,5 +9,5 @@ How to verify one person:
    closer to the event is more reliable.
 4. Propose corrections, missing facts, findings and evidence. As `url`, give the picture or book itself as you opened it with
    `open_scan`, and as `part` the page of a book, so that Heartwood keeps a copy.
-5. Say what was confirmed, what differs and what is open. If only the user can open a site, tell them exactly what to look
-   for: site, place, year, kind of record, name.
+5. Say what was confirmed, what differs and what is open. If a site still won't open after your fetch tool and a browser,
+   tell the user exactly what to look for: site, place, year, kind of record, name.

@@ -187,10 +187,10 @@ impl App {
             facts.push(fact("Covers", div().child(covers.clone()), cx));
         }
         let who = match &resource.url {
-            Some(url) if !resource.login && !web::by_hand(url) => "The AI can search it, as far as the site allows it.",
-            Some(_) if web::signs_in(resource) => {
+            Some(_) if resource.login => {
                 "It needs your account. An AI that can use your browser can search it when you are signed in there."
             }
+            Some(_) => "The AI can search it, as far as the site allows it.",
             _ => "Only you can open it. The AI will say what to look for there, and can read what you download.",
         };
         facts.push(fact("AI", div().child(who), cx));

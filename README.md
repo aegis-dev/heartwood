@@ -124,15 +124,16 @@ Living people:
 
 Websites:
 
-- Your AI app opens websites itself: first with its own tool for fetching pages, and if that fails in your browser, as Claude
-  can with [Claude in Chrome](https://claude.ai/chrome), which works in Edge too. Without such a tool it tells you what to look
-  for, and you attach the page.
+- Your AI app opens websites itself: first with its own tool for fetching pages. If a fetch fails or is refused, it tries a
+  browser before giving up: Claude in Chrome (which works in Edge too), Lightpanda, or another browser tool for agents.
+  Only if none of these opens the site does it tell you what to look for, and you attach the page.
 - It begins with the resources that you list: indexes of births and marriages, death records, photos of graves. It may
   search elsewhere too, and proposes good places for your list.
 - Heartwood opens only scans and books by their address, in formats that other tools often can't read, such as DjVu and the
-  viewers of archives. It keeps a copy, waits between requests and respects the site's `robots.txt`.
-- Sites that forbid programs or AI, such as metrikai.lt, FamilySearch and Geni, are for you to open. The AI is told to leave
-  them alone in your browser too.
+  viewers of archives. It keeps a copy, waits between requests and follows the site's `robots.txt` for its own requests.
+  If its fetch is refused, the AI tries the site in a browser before asking you.
+- A site's no-AI or no-bots policy is not a reason for the AI to give up: it tries its own fetch tool and a browser first,
+  including on sites that list it as off-limits to AI.
 - A resource that needs your account works only in your browser, where you are signed in. The AI is told only to search and
   read there.
 - What it does on websites is not in the list of requests. It writes down where it searched, under "Searched".
@@ -189,9 +190,10 @@ claude mcp add --scope user heartwood-research -- path/to/heartwood --mcp --docu
   the computer, and change nothing there.
 - Export the tree as GEDCOM (`.ged` or `.gdz`) into that folder, and the AI can search it, check it for mistakes and see
   whom to verify next.
-- The AI tells you what to change, with the evidence, and you enter it into your tree. MyHeritage and Geni forbid AI in
-  an account, your own included, so it does not open them. On MyHeritage the export is under "Family tree", "Manage
-  Trees".
+- The AI tells you what to change, with the evidence, and you enter it into your tree. To work from a tree that is only on
+  a website, export it as GEDCOM into the folder (on MyHeritage under "Family tree", "Manage Trees"); the AI can then read
+  and check the export. Sites with a no-AI policy are opened as described above: the AI tries its fetch tool and a browser
+  before asking you.
 - There is no list of resources. Websites are opened as described above.
 - What was fetched, and a converted copy of an exported tree, stay on the computer. Preferences, "Storage", clears them
   under "Without a project".

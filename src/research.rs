@@ -7,7 +7,6 @@ use crate::progress::{self, Progress, Stage};
 use crate::project::{self, PEOPLE, Person, Project, RESOURCES, SOURCES, Source};
 use crate::proposals::{Proposal, State};
 use crate::tree::{display_name, years};
-use crate::web;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -295,17 +294,14 @@ impl Reader {
 
     pub fn resources(&self) -> Result<String, String> {
         let resources = &self.project.resources;
-        let closed = web::closed(&self.project.path, resources);
-        let lines = resources.iter().zip(closed).map(|(r, closed)| {
+        let lines = resources.iter().map(|r| {
             let note = project::note(&project::file(&self.project.path, RESOURCES, &r.id)?)?;
             let url = r.url.as_deref().unwrap_or("no web address");
             let covers = r.covers.as_deref().unwrap_or("not said what");
-            let login = match (closed, r.login) {
-                (true, _) => "\nIt forbids programs or AI: only the user can open it, also in the browser.",
-                (_, true) => {
-                    "\nIt needs the user's account, so it works only in the user's browser where they are signed in."
-                }
-                _ => "",
+            let login = if r.login {
+                "\nIt needs the user's account, so it works only in the user's browser where they are signed in."
+            } else {
+                ""
             };
             Ok(format!("{}: {url}\nCovers: {covers}{login}\n{}", r.title, note))
         });
