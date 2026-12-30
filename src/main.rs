@@ -1,12 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window
 
-mod agent;
+mod activity;
 mod app;
 mod attach;
 #[cfg(test)]
 mod broken;
 mod browser;
-mod claude;
 mod convert;
 mod dates;
 mod decide;
@@ -20,12 +19,15 @@ mod import;
 mod kin;
 mod layout;
 mod living;
+mod log;
 mod mcp;
 mod note;
+mod overview;
 mod parts;
 mod pdf;
 mod person;
 mod preferences;
+mod progress;
 mod project;
 mod proposals;
 mod relatives;
@@ -33,10 +35,8 @@ mod research;
 mod settings;
 mod skills;
 mod sources;
-mod stats;
 mod theme;
 mod tree;
-mod usage;
 mod web;
 
 use gpui_kit::assets::{self, icon_assets};
@@ -44,7 +44,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::{AppContext, AssetSource, Bounds, SharedString, WindowBounds, WindowOptions, px, size};
 use std::borrow::Cow;
 
-icon_assets!(MoreIcons, [BadgeCheck, Blocks, ChartNoAxesColumn]);
+icon_assets!(MoreIcons, [BadgeCheck, Blocks]);
 
 /// The icons of the controls, and those that they lack
 struct Assets;
@@ -59,13 +59,13 @@ impl AssetSource for Assets {
 }
 
 /// The folder to open can be given on the command line. Otherwise it is the last one. With `--mcp` there is no
-/// window: Claude starts the program like that to work with the tree, or with one that is not in Heartwood.
+/// window: the AI app starts the program like that to work with the tree, or with one that is not in Heartwood.
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
     let first = arguments.next();
     if first.as_ref().is_some_and(|first| first == "--mcp") {
         let mut options: Vec<_> = arguments.collect();
-        // without a folder, Claude works on a tree that is kept elsewhere
+        // without a folder, the AI works on a tree that is kept elsewhere
         let tree = options.first().is_some_and(|first| !first.to_string_lossy().starts_with("--"));
         let tree = tree.then(|| options.remove(0).into());
         let has = |name: &str| options.iter().any(|option| option == name);
@@ -77,7 +77,7 @@ fn main() {
             let folder = folder.filter(|folder| !folder.is_empty() && !folder.starts_with("${"));
             return mcp::serve_elsewhere(folder.map(Into::into), living);
         };
-        return mcp::serve(tree, living, has("--guide"), has("--browser"));
+        return mcp::serve(tree, living);
     }
     let folder = first.and_then(|dir| std::path::absolute(dir).ok());
     gpui_kit::application().with_assets(Assets).run(move |cx| {
@@ -85,7 +85,7 @@ fn main() {
         app::install(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(800.0)), cx))),
-            window_min_size: Some(size(px(720.0), px(420.0))),
+            window_min_size: Some(size(px(560.0), px(420.0))),
             app_id: Some("heartwood".into()),
             ..TitleBar::window_options()
         };

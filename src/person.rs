@@ -2,6 +2,7 @@
 
 use crate::app::{App, Ask, Side, View};
 use crate::form::Form;
+use crate::overview::Tab;
 use crate::parts::{fact, person_row, title};
 use crate::project::{self, PEOPLE};
 use crate::relatives::Relation;
@@ -30,9 +31,12 @@ impl App {
             .px_3()
             .pt_3()
             .when_some(person, |bar, p| {
-                let ask = Button::new("ask-claude").ghost().icon(Icon::new(assets::IconName::Bot));
-                let ask = ask.tooltip("Verify or find relatives with Claude");
-                let ask = ask.on_click(cx.listener(|app, _, window, cx| app.show(View::Agent, window, cx)));
+                let ask = Button::new("research").ghost().icon(Icon::new(assets::IconName::Bot));
+                let ask = ask.tooltip("Research about this person");
+                let ask = ask.on_click(cx.listener(|app, _, window, cx| {
+                    app.research.tab = Tab::Person;
+                    app.show(View::Research, window, cx);
+                }));
                 bar.child(ask)
                     .child(Button::new("edit").ghost().label("Edit").on_click(cx.listener(|app, _, window, cx| {
                         let Some(p) = app.inspected().cloned() else { return };

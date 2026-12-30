@@ -22,8 +22,6 @@ pub struct Settings {
     pub light: String,
     pub dark: String,
     pub font: String,
-    /// May Claude use the user's own browser for sites with a login? None if not asked yet
-    pub browser: Option<bool>,
 }
 
 impl Global for Settings {}
@@ -36,7 +34,6 @@ impl Default for Settings {
             light: "Heartwood Light".into(),
             dark: "Heartwood Dark".into(),
             font: "Source Sans 3".into(),
-            browser: None,
         }
     }
 }
@@ -45,7 +42,7 @@ fn var(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// What this computer keeps about a tree and nobody else needs: chats, proposals, pages that were fetched
+/// What this computer keeps about a tree and nobody else needs: proposals, what the AI asked, pages that were fetched
 pub fn local_dir(tree: &Path) -> Result<PathBuf, String> {
     let tree = tree.canonicalize().map_err(|e| format!("{}: {e}", tree.display()))?;
     if cfg!(test) {
@@ -56,7 +53,7 @@ pub fn local_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(local_data().ok_or("There is no folder for the app's data")?.join(name))
 }
 
-/// Stands for the tree when Claude works on one that is kept elsewhere. It stays empty: what is fetched goes to its
+/// Stands for the tree when the AI works on one that is kept elsewhere. It stays empty: what is fetched goes to its
 /// local data. The name is what the user sees in Preferences.
 pub fn no_tree() -> Result<PathBuf, String> {
     let data = local_data().ok_or("There is no folder for the app's data")?;

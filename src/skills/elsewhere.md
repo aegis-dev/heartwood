@@ -21,5 +21,5 @@ what is known already, ask first.
 - What you can't open, the user can: say which site, place, years and page to download into the folder of documents. Where
   a task says "attached", it means this folder, and `list_documents` shows what is there. What is attached to the chat
   itself you read there.
-- There are no notes. Ask for those of earlier research, and end with one that the user can keep: where you looked, what
+- There is no log and there are no notes, so leave out `log_research`. Ask for the notes of earlier research, and end with one that the user can keep: where you looked, what
   you found and what you did not.

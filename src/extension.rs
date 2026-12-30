@@ -1,5 +1,5 @@
-//! The second way to connect Claude: an extension for the Claude desktop app, a zip file with this program and a
-//! description of it.
+//! How AI apps are told to start this program: an extension for the Claude desktop app, which is a zip file with the
+//! program and a description of it, and a text to paste for other apps.
 
 use serde_json::{Value, json};
 use std::fs::File;
@@ -8,20 +8,20 @@ use std::path::{Path, PathBuf};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-/// Whose tree Claude works on
+/// Whose tree the AI works on
 #[derive(Clone)]
 pub enum For {
     /// One in Heartwood, and the folder to suggest
     Heartwood(Option<PathBuf>),
-    /// One that is kept elsewhere
-    Elsewhere,
+    /// One that is kept elsewhere, and the folder of documents
+    Elsewhere(Option<PathBuf>),
 }
 
 impl For {
     pub fn file(&self) -> &'static str {
         match self {
             For::Heartwood(_) => "Heartwood.mcpb",
-            For::Elsewhere => "Heartwood research tools.mcpb",
+            For::Elsewhere(_) => "Heartwood research tools.mcpb",
         }
     }
 }
@@ -37,7 +37,7 @@ fn manifest(program: &str, whose: &For) -> Value {
     let living = json!({
         "type": "boolean",
         "title": "Show people who may be alive",
-        "description": "Without this, people who may be alive are hidden from Claude",
+        "description": "Without this, people who may be alive are hidden from the AI",
         "default": false,
     });
     // both can be installed at once, so their names differ
@@ -56,23 +56,23 @@ fn manifest(program: &str, whose: &For) -> Value {
                 "heartwood",
                 "Heartwood",
                 "Check and develop a family tree that is kept in Heartwood",
-                "Claude reads the tree and proposes changes. You accept or reject them in Heartwood.",
-                json!(["--mcp", "${user_config.tree}", "--guide", "--living=${user_config.living}"]),
+                "The AI reads the tree and proposes changes. You accept or reject them in Heartwood.",
+                json!(["--mcp", "${user_config.tree}", "--living=${user_config.living}"]),
                 json!({"tree": folder, "living": living}),
             )
         }
-        For::Elsewhere => (
+        For::Elsewhere(_) => (
             "heartwood-research",
             "Heartwood research tools",
             "Research a family tree that you keep anywhere",
-            "Claude learns how to verify people with records, reads old handwriting, registers and archives, and checks \
+            "The AI learns how to verify people with records, reads old handwriting, registers and archives, and checks \
              trees that were exported as GEDCOM. You enter what you accept into your own tree.",
             json!(["--mcp", "--documents=${user_config.documents}", "--living=${user_config.living}"]),
             json!({
                 "documents": {
                     "type": "directory",
                     "title": "Documents and exported trees",
-                    "description": "Claude may read the scans, books and GEDCOM files in this folder. It changes nothing there",
+                    "description": "The AI may read the scans, books and GEDCOM files in this folder. It changes nothing there",
                     "required": false,
                 },
                 "living": living,
@@ -103,11 +103,49 @@ fn own() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("Could not find Heartwood itself: {e}"))
 }
 
-/// The setup for other programs that speak the Model Context Protocol, in the form that most of them take
-pub fn setup(documents: &Path) -> Result<String, String> {
-    let args = json!(["--mcp", format!("--documents={}", documents.display())]);
-    let setup = json!({"mcpServers": {"heartwood-research": {"command": own()?, "args": args}}});
-    Ok(serde_json::to_string_pretty(&setup).expect("it is plain data"))
+/// How a program wants to be told about this one
+#[derive(Clone, Copy)]
+pub enum Setup {
+    /// What most take
+    Json,
+    /// A command for the terminal
+    ClaudeCode,
+    /// TOML, which ChatGPT for the desktop reads too
+    Codex,
+}
+
+/// The setup for other programs that speak the Model Context Protocol
+pub fn setup(form: Setup, whose: &For) -> Result<String, String> {
+    let (name, args) = match whose {
+        For::Heartwood(tree) => ("heartwood", vec!["--mcp".into(), tree.as_deref().map(text).unwrap_or_default()]),
+        For::Elsewhere(folder) => {
+            let folder = folder.as_ref().map(|folder| format!("--documents={}", folder.display()));
+            ("heartwood-research", ["--mcp".into()].into_iter().chain(folder).collect())
+        }
+    };
+    let own = text(&own()?);
+    // both forms of a text in quotes are the same in JSON and in TOML
+    Ok(match form {
+        Setup::Json => {
+            let setup = json!({"mcpServers": {name: {"command": own, "args": args}}});
+            serde_json::to_string_pretty(&setup).expect("it is plain data")
+        }
+        Setup::ClaudeCode => {
+            let args: Vec<String> = [own].iter().chain(&args).map(|arg| quoted(arg)).collect();
+            format!("claude mcp add --scope user {name} -- {}", args.join(" "))
+        }
+        Setup::Codex => format!("[mcp_servers.{name}]\ncommand = {}\nargs = {}\n", json!(own), json!(args)),
+    })
+}
+
+fn text(path: &Path) -> String {
+    path.display().to_string()
+}
+
+/// For a terminal: in PowerShell and in the shells of macOS and Linux, nothing in single quotes has a meaning
+fn quoted(text: &str) -> String {
+    let quote = if cfg!(windows) { "''" } else { r"'\''" };
+    format!("'{}'", text.replace('\'', quote))
 }
 
 /// Writes the extension with the program that is running
@@ -146,8 +184,12 @@ fn holds_the_program() {
 
 #[test]
 fn needs_no_tree() {
-    let manifest = manifest("heartwood", &For::Elsewhere);
+    let manifest = manifest("heartwood", &For::Elsewhere(None));
     assert!(manifest["user_config"]["tree"].is_null());
     assert_eq!(manifest["server"]["mcp_config"]["args"][1], "--documents=${user_config.documents}");
-    assert!(setup(Path::new("/scans")).unwrap().contains("--documents=/scans"));
+    let elsewhere = For::Elsewhere(Some("/scans".into()));
+    assert!(setup(Setup::Json, &elsewhere).unwrap().contains("--documents=/scans"));
+    let tree = For::Heartwood(Some("/Ann's tree".into()));
+    assert!(setup(Setup::ClaudeCode, &tree).unwrap().contains(" heartwood -- '"));
+    assert!(setup(Setup::Codex, &tree).unwrap().ends_with("args = [\"--mcp\",\"/Ann's tree\"]\n"));
 }

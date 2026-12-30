@@ -5,7 +5,6 @@ use crate::app::{App, Ask, Outcome, View};
 use crate::form::Form;
 use crate::parts::{count, fact, heading, person_row, small, title};
 use crate::project::{self, RESOURCES, Resource, SOURCES, Source};
-use crate::settings::Settings;
 use crate::tree::{display_name, years};
 use crate::{import, web};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -92,7 +91,7 @@ impl App {
                 .child(part(
                     "Resources",
                     "Where to search for what is not known yet: indexes of births and marriages, death records, photos \
-                     of graves, archives. Claude opens only the websites that are listed here.",
+                     of graves, archives. An AI opens only the websites that are listed here.",
                     resource.on_click(cx.listener(|app, _, window, cx| app.new_resource(window, cx))),
                 ))
                 .child(part(
@@ -189,14 +188,15 @@ impl App {
         }
         let who = match &resource.url {
             Some(url) if !resource.login && !web::by_hand(url) => {
-                "Claude can open its pages, slowly and as the site allows it."
+                "The AI can open its pages, slowly and as the site allows it."
             }
-            Some(_) if web::signs_in(resource) && cx.global::<Settings>().browser == Some(true) => {
-                "Claude searches it in your browser, where you are signed in."
+            Some(_) if web::signs_in(resource) => {
+                "It needs your account. An AI that can use your browser asks before it does so here. Otherwise it says what \
+                 to look for."
             }
-            _ => "Only you can open it. Claude will say what to look for there, and can read what you download.",
+            _ => "Only you can open it. The AI will say what to look for there, and can read what you download.",
         };
-        facts.push(fact("Claude", div().child(who), cx));
+        facts.push(fact("AI", div().child(who), cx));
         div()
             .v_flex()
             .gap_4()

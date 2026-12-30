@@ -2,7 +2,10 @@
 
 use crate::dates::{this_year, year_of};
 use crate::kin::Kin;
+use crate::log::{self, Log};
+use crate::progress::{self, Progress, Stage};
 use crate::project::{self, PEOPLE, Person, Project, RESOURCES, SOURCES, Source};
+use crate::proposals::{Proposal, State};
 use crate::settings::local_dir;
 use crate::tree::{display_name, years};
 use crate::web;
@@ -87,7 +90,7 @@ pub fn may_be_alive(people: &[Person]) -> Vec<(&Person, String)> {
     found.into_iter().map(|(p, latest)| (p, why(p, latest))).collect()
 }
 
-/// Whom the user shows to Claude although they may be alive. It is not a fact about them, so it stays out of the tree.
+/// Whom the user shows to the AI although they may be alive. It is not a fact about them, so it stays out of the tree.
 pub fn shown(tree: &Path) -> Vec<String> {
     let text = local_dir(tree).ok().and_then(|dir| std::fs::read_to_string(dir.join(SHOWN)).ok());
     text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
@@ -97,6 +100,12 @@ pub fn set_shown(tree: &Path, ids: &[String]) -> Result<(), String> {
     let dir = local_dir(tree)?;
     let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(SHOWN), json!(ids).to_string()));
     written.map_err(|e| format!("Could not write to {}: {e}", dir.display()))
+}
+
+/// Who is hidden from the agent, unless the program was told to show everyone
+pub fn hidden(people: &[Person], shown: &[String]) -> Vec<bool> {
+    let alive = living(people, this_year());
+    people.iter().zip(alive).map(|(p, alive)| alive && !shown.contains(&p.id)).collect()
 }
 
 /// A living person's name for the agent
@@ -172,9 +181,9 @@ impl Reader {
         let i = self.find(name)?;
         if self.hidden[i] {
             return Err(
-                "This person may be alive and is hidden. In Heartwood, below the chat, the user can say that they have \
-                 died, or show them to you."
-                    .into()
+                "This person may be alive and is hidden. In Heartwood, in the view Research, the user can say that \
+                 they have died, or show them to you."
+                    .into(),
             );
         }
         Ok(&self.people()[i])
@@ -197,10 +206,6 @@ impl Reader {
             if project::key(&p.id) == project::key(&p.name) { String::new() } else { format!(", {}", display_name(p)) };
         let years = Some(years(p)).filter(|y| !y.is_empty()).map(|y| format!(" ({y})")).unwrap_or_default();
         format!("[[{}]]{name}{years}{}", p.id, if p.verified { ", verified" } else { "" })
-    }
-
-    pub fn hides_someone(&self) -> bool {
-        self.hidden.contains(&true)
     }
 
     /// Who is not verified yet, with the generations above the one who was named, or above the youngest. First come
@@ -230,17 +235,52 @@ impl Reader {
         open.map(|i| (i, above[i])).collect()
     }
 
-    /// The same for the agent, who learns whom it has worked on
-    pub fn next_people(&self, from: &str, proposed: &[String]) -> Result<String, String> {
+    /// The same in the order in which to go on: first who was left in the middle or has an answer from the user, and
+    /// last those who wait for the user or have nothing left to search
+    fn in_turn(&self, from: Option<usize>, proposals: &[Proposal]) -> Vec<(usize, Option<usize>, Progress)> {
+        let progress = progress::all(&self.project, proposals, &self.hidden);
+        let last = progress::last_day(&self.project.logs);
+        let rank = |i: usize| match (progress::log_of(&self.project, i), &progress[i]) {
+            (Some(log), _) if log.answered => 0,
+            (_, now) if now.stage == Stage::Waiting => 2,
+            (Some(log), _) if log.next.is_empty() => 3,
+            (Some(log), _) if log.updated == last => 0,
+            _ => 1,
+        };
+        let mut next = self.next(from);
+        next.sort_by_key(|(i, _)| rank(*i));
+        next.into_iter().map(|(i, above)| (i, above, progress[i].clone())).collect()
+    }
+
+    /// The same for the agent, who learns what was done about each
+    pub fn next_people(&self, from: &str, proposals: &[Proposal]) -> Result<String, String> {
         let from = if from.is_empty() { None } else { Some(self.find(from)?) };
-        let notes = self.note_files().iter().filter_map(|path| project::note(path).ok()).collect::<Vec<_>>().concat();
-        let next = self.next(from);
-        let lines = next.iter().take(12).map(|(i, above)| {
-            let id = &self.people()[*i].id;
+        let next = self.in_turn(from, proposals);
+        let lines = next.iter().take(12).map(|(i, above, now)| {
             let above = above.filter(|above| *above > 0).map(|n| format!(", generation {n} above")).unwrap_or_default();
-            let proposed = if proposed.contains(id) { ", has proposals" } else { "" };
-            let noted = if notes.contains(&format!("[[{id}]]")) { ", is in the research notes" } else { "" };
-            format!("{}{above}{proposed}{noted}", self.line(*i))
+            let log = progress::log_of(&self.project, *i);
+            let proven = now.missing().join(", ");
+            let mut about = vec![format!("{}{above}", self.line(*i)), format!("no evidence yet for: {proven}")];
+            if self.people()[*i].parents.is_empty() {
+                about.push("no parents in the tree".into());
+            }
+            if now.searched > 0 {
+                about.push(format!("{} searches", now.searched));
+            }
+            if now.proposals + now.questions > 0 {
+                about.push(format!("waits for the user ({})", now.caption()));
+            }
+            match log {
+                Some(log) if log.answered => about.push("THE USER HAS ANSWERED, see read_person".into()),
+                Some(log) if log.next.is_empty() && !log.updated.is_empty() => {
+                    about.push("nothing more to search was left".into());
+                }
+                _ => {}
+            }
+            if let Some(log) = log.filter(|log| !log.next.is_empty()) {
+                about.push(format!("next: {}", self.without_living(&log.next)));
+            }
+            about.join("; ")
         });
         let lines: Vec<String> = lines.collect();
         let hidden = self.hidden.iter().filter(|hidden| **hidden).count();
@@ -249,6 +289,68 @@ impl Reader {
             next.len(),
             lines.join("\n")
         ))
+    }
+
+    /// Where the research stands, for an agent that knows nothing of earlier conversations
+    pub fn progress(&self, proposals: &[Proposal]) -> Result<String, String> {
+        let logs = &self.project.logs;
+        let open = |log: &&Log| log.person.is_none_or(|i| !self.hidden[i]);
+        let name = |log: &Log| match log.person {
+            Some(i) => self.refer(i),
+            None if log.about.is_empty() => "The whole tree".into(),
+            None => self.without_living(&log.about),
+        };
+        let day = progress::last_day(logs);
+        let mut text = self.overview();
+        if day.is_empty() {
+            text += "\n\nNobody has researched this tree yet.";
+        } else {
+            text += &format!("\n\nLast worked on, {day}:");
+            for log in logs.iter().filter(open).filter(|log| log.updated == day) {
+                let next =
+                    if log.next.is_empty() { "nothing left to search".into() } else { format!("next: {}", log.next) };
+                text += &format!("\n- {}: {}", name(log), self.without_living(&next));
+            }
+        }
+        let mut part = |title: &str, lines: Vec<String>| {
+            if !lines.is_empty() {
+                text += &format!("\n\n{title}:");
+                lines.iter().take(40).for_each(|line| text += &format!("\n- {}", self.without_living(line)));
+            }
+        };
+        let answered = logs.iter().filter(open).filter(|log| log.answered).flat_map(|log| {
+            let settled = log.questions.iter().filter_map(|q| Some((q.text.clone(), q.answer.clone()?)));
+            settled.map(|(question, answer)| format!("{}: {question} Answer: {answer}", name(log))).collect::<Vec<_>>()
+        });
+        part("The user has answered", answered.collect());
+        let asked = logs
+            .iter()
+            .filter(open)
+            .flat_map(|log| log.open_questions().map(|q| format!("{}: {}", name(log), q.text)).collect::<Vec<_>>());
+        part("Questions that wait for the user", asked.collect());
+        let waiting = proposals.iter().filter(|p| p.state == State::Waiting).count();
+        text += &format!("\n\nProposals that wait for the user: {waiting}. `list_proposals` has all of them.\n\n");
+        Ok(text + &self.next_people("", proposals)?)
+    }
+
+    /// What was done about someone so far
+    fn log(&self, i: usize) -> String {
+        let Some(log) = progress::log_of(&self.project, i) else { return String::new() };
+        let mut text = format!("\n\nResearch so far, last on {}:", log.updated);
+        for s in &log.searched {
+            let url = if s.url.is_empty() { String::new() } else { format!(" {}", s.url) };
+            text += &format!("\n- searched {}: {}{url}, {}: {}. {}", s.date, s.place, s.what, s.result, s.note);
+        }
+        for q in &log.questions {
+            let answer =
+                q.answer.as_ref().map_or("not answered yet".into(), |answer| format!("the user's answer: {answer}"));
+            text += &format!("\n- question: {} ({answer})", q.text);
+        }
+        log.notes.iter().for_each(|note| text += &format!("\n- note: {note}"));
+        if !log.next.is_empty() {
+            text += &format!("\n- next: {}", log.next);
+        }
+        text
     }
 
     pub fn overview(&self) -> String {
@@ -318,7 +420,8 @@ impl Reader {
         }
         text += if p.verified { "verified: yes\n" } else { "verified: no\n" };
         let note = project::note(&project::file(&self.project.path, PEOPLE, &p.id)?)?;
-        Ok(format!("{text}{family}\n\nNotes in the file:\n{}", self.without_living(&note)))
+        let log = self.log(i);
+        Ok(format!("{text}{family}\n\nNotes in the file:\n{}", self.without_living(&format!("{note}{log}"))))
     }
 
     pub fn sources(&self) -> String {
@@ -363,18 +466,10 @@ impl Reader {
         Ok(lines.join("\n\n"))
     }
 
-    fn note_files(&self) -> Vec<PathBuf> {
-        let files = std::fs::read_dir(self.project.path.join("research")).into_iter().flatten().flatten();
-        let files = files.map(|file| file.path()).filter(|path| path.extension().is_some_and(|ext| ext == "md"));
-        let mut files: Vec<PathBuf> = files.collect();
-        files.sort();
-        files
-    }
-
     /// What was found in earlier research, or the titles
     pub fn notes(&self, title: &str) -> Result<String, String> {
         let name = |path: &PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let files = self.note_files();
+        let files = log::notes(&self.project.path);
         if title.is_empty() {
             let titles: Vec<String> = files.iter().map(|path| self.without_living(&name(path))).collect();
             return Ok(if titles.is_empty() { "There are no notes yet.".into() } else { titles.join("\n") });
@@ -517,7 +612,9 @@ mod tests {
         let rose = everyone.find("Rose Oakley").unwrap();
         assert_eq!(everyone.next(Some(rose))[0], (rose, Some(0)));
         assert_eq!(everyone.next(Some(rose)).len(), 17);
-        let text = reader.next_people("", &["Thomas Oakley (1921)".into()]).unwrap();
-        assert!(text.contains("Thomas Oakley (1921)") && text.contains("has proposals"), "{text}");
+        let text = reader
+            .next_people("", &[Proposal { person: "Thomas Oakley (1921)".into(), ..Default::default() }])
+            .unwrap();
+        assert!(!text.lines().nth(1).unwrap().contains("Thomas Oakley (1921)"), "waits: {text}");
     }
 }

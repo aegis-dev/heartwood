@@ -19,7 +19,7 @@ pub struct TreeColors {
     pub female: Rgba,
 }
 
-fn mix(ground: Hsla, color: Hsla, amount: f32) -> Rgba {
+pub fn mix(ground: Hsla, color: Hsla, amount: f32) -> Rgba {
     let (a, b) = (Rgba::from(ground), Rgba::from(color));
     let part = |a: f32, b: f32| a + (b - a) * amount;
     Rgba { r: part(a.r, b.r), g: part(a.g, b.g), b: part(a.b, b.b), a: 1.0 }

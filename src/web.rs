@@ -32,7 +32,7 @@ pub const LARGEST_SIDE: f32 = 8000.0;
 const DJVU: &[u8] = b"AT&TFORM";
 /// How a TIFF file begins, in each order of bytes. Archives put many pages into one.
 const TIFF: [&[u8]; 2] = [b"II*\0", b"MM\0*"];
-/// Characters of a text and pixels of a picture that Claude gets at once
+/// Characters of a text and pixels of a picture that the AI gets at once
 const PART: usize = 30_000;
 const VIEW: u32 = 1568;
 /// Handwriting is read at least this much larger than the whole page is shown
@@ -41,6 +41,9 @@ const LEAST_ZOOM: f32 = 3.0;
 const FINDS: usize = 40;
 /// How many slices of a picture are shown at once
 const SLICES: usize = 6;
+
+/// What the programs are called that open pages when someone asks an AI, in the robots.txt of sites
+const AIS: [&str; 5] = ["claude", "anthropic", "chatgpt-user", "perplexity-user", "mistralai-user"];
 
 /// Sites whose terms forbid programs to fetch pages. The user can download from them and attach the file.
 const BY_HAND: [&str; 5] = ["familysearch.org", "ancestry.com", "myheritage.com", "geni.com", "findagrave.com"];
@@ -58,7 +61,7 @@ pub struct Page {
     pub body: PathBuf,
 }
 
-/// What Claude is shown
+/// What the AI is shown
 #[derive(Debug)]
 pub enum Shown {
     Text(String),
@@ -84,7 +87,7 @@ pub fn by_hand(url: &str) -> bool {
     site_of(url).is_some_and(|site| BY_HAND.iter().any(|whole| within(&site, whole)))
 }
 
-/// May Claude open this address? Without a tree there is no list of resources, and every public site is open whose
+/// May the AI open this address? Without a tree there is no list of resources, and every public site is open whose
 /// terms and robots.txt do not forbid it.
 fn allowed(resources: Option<&[Resource]>, url: &Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
@@ -115,7 +118,7 @@ pub fn signs_in(resource: &Resource) -> bool {
     resource.login && resource.url.as_deref().is_some_and(|url| !by_hand(url))
 }
 
-/// Is this a page for the user's own browser? Then the site must not turn Claude away.
+/// Is this a page for the user's own browser? Then the site must not turn AIs away.
 pub fn for_browser(tree: &Path, resources: &[Resource], url: &str) -> Result<bool, String> {
     let url = address(url)?;
     let open: Vec<Resource> = resources.iter().filter(|r| signs_in(r)).cloned().collect();
@@ -132,7 +135,7 @@ pub fn for_browser(tree: &Path, resources: &[Resource], url: &str) -> Result<boo
     Ok(true)
 }
 
-/// Trees can come from other people, and must not lead Claude into the user's own network
+/// Trees can come from other people, and must not lead the AI into the user's own network
 fn public(url: &Url) -> Result<(), String> {
     let own = |ip: IpAddr| match ip.to_canonical() {
         IpAddr::V4(ip) => {
@@ -160,7 +163,7 @@ pub fn pages_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(local_dir(tree)?.join("pages"))
 }
 
-/// Files that the user gave to Claude to read
+/// Files that the user gave to the AI to read
 pub fn documents_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(local_dir(tree)?.join("documents"))
 }
@@ -265,7 +268,7 @@ pub fn open(tree: &Path, resources: Option<&[Resource]>, url: &str, again: bool)
     Err(format!("{first} leads from one page to the next without an end."))
 }
 
-/// So that a site is not asked faster than it likes, also by the next question to Claude
+/// So that a site is not asked faster than it likes, also by the next question to the AI
 fn wait(dir: &Path, pause: Duration) {
     let last = dir.join("last");
     let since = fs::metadata(&last).and_then(|file| file.modified()).ok();
@@ -279,8 +282,8 @@ fn wait(dir: &Path, pause: Duration) {
 // ---------- robots.txt ----------
 
 struct Robots {
-    /// Whether a rule allows, and its pattern. First those for every program, then those for Claude: a site that
-    /// turns Claude away has to be respected, although Heartwood does the asking.
+    /// Whether a rule allows, and its pattern. First those for every program, then those for the AIs that open pages for
+    /// people: a site that turns one away has to be respected, although Heartwood does the asking.
     rules: [Vec<(bool, String)>; 2],
     pause: Duration,
 }
@@ -309,7 +312,7 @@ impl Robots {
             if key == "user-agent" {
                 // several names can share the rules below them
                 let name = value.to_lowercase();
-                let named = [name == "*" || name == "heartwood", name.contains("claude") || name.contains("anthropic")];
+                let named = [name == "*" || name == "heartwood", AIS.iter().any(|ai| name.contains(ai))];
                 ours = [0, 1].map(|i| named[i] || naming && ours[i]);
                 naming = true;
                 continue;
@@ -346,7 +349,7 @@ impl Robots {
     }
 }
 
-// ---------- what Claude is shown ----------
+// ---------- what the AI is shown ----------
 
 const HTML: [&str; 2] = ["text/html", "application/xhtml+xml"];
 

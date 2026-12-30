@@ -1,4 +1,4 @@
-//! Turns web pages, Word files and spreadsheets into Markdown, so that Claude reads the content without the markup.
+//! Turns web pages, Word files and spreadsheets into Markdown, so that the AI reads the content without the markup.
 
 use crate::dates;
 use html5ever::tendril::TendrilSink;

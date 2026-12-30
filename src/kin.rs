@@ -80,7 +80,7 @@ impl Kin {
 
     /// Someone with all their ancestors and descendants
     pub fn line(&self, p: usize) -> BTreeSet<usize> {
-        let mut line = reach(p, |q| self.parents(q).to_vec());
+        let mut line = self.ancestors(p);
         line.extend(self.descendants(p));
         line
     }
@@ -124,6 +124,11 @@ impl Kin {
             }
         }
         visible
+    }
+
+    /// With the person
+    pub fn ancestors(&self, p: usize) -> BTreeSet<usize> {
+        reach(p, |q| self.parents(q).to_vec())
     }
 
     pub fn descendants(&self, p: usize) -> BTreeSet<usize> {

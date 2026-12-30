@@ -2,8 +2,8 @@
 //! the view. Files are read again whenever the window gets the focus, and nothing is kept that is not
 //! in them.
 
-use crate::agent::Agent;
 use crate::form::Form;
+use crate::overview::{Mark, Research, Tab};
 use crate::parts::{count, person_row, title};
 use crate::person::PANEL_WIDTH;
 use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project, found};
@@ -21,7 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App as Cx, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyBinding, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
+    IntoElement, KeyBinding, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, SharedString, Size,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, assets, deferred, div, point,
     prelude::FluentBuilder, px, size,
 };
@@ -45,7 +45,9 @@ pub struct App {
     pub source: Option<String>,
     pub source_note: String,
     pub form: Option<Form>,
-    pub agent: Agent,
+    pub research: Research,
+    /// Whether the view of the tree had everyone in it, while the view Research is open
+    pub everyone: Option<bool>,
     search: Entity<InputState>,
     /// The match that Enter opens
     active: usize,
@@ -58,15 +60,13 @@ pub struct App {
 pub enum View {
     Tree,
     Sources,
-    Agent,
-    Usage,
+    Research,
 }
 
-const VIEWS: [(View, assets::IconName, &str); 4] = [
+const VIEWS: [(View, assets::IconName, &str); 3] = [
     (View::Tree, assets::IconName::Network, "Tree"),
     (View::Sources, assets::IconName::BookOpen, "Sources"),
-    (View::Agent, assets::IconName::Bot, "Research"),
-    (View::Usage, assets::IconName::ChartNoAxesColumn, "Usage"),
+    (View::Research, assets::IconName::Bot, "Research"),
 ];
 
 /// What the panel beside the tree shows besides the person being inspected
@@ -136,9 +136,6 @@ impl App {
             cx.observe_window_activation(window, |app, window, cx| {
                 if window.is_window_active() && app.form.is_none() {
                     let outcome = app.reload();
-                    if app.view == View::Agent && !app.agent.is_ready() {
-                        app.look_for_claude(cx);
-                    }
                     app.report(outcome, window, cx);
                 }
             }),
@@ -159,7 +156,8 @@ impl App {
             source: None,
             source_note: String::new(),
             form: None,
-            agent: Agent::new(window, cx),
+            research: Research::new(window, cx),
+            everyone: None,
             search,
             active: 0,
             focus: cx.focus_handle(),
@@ -189,8 +187,9 @@ impl App {
         let placeholder = format!("Search {}", project.name);
         self.search.update(cx, |search, cx| search.set_placeholder(placeholder, window, cx));
         self.project = Some(project);
-        self.agent.open(dir);
-        self.count_hidden();
+        self.research.open(dir);
+        self.measure();
+        self.everyone = None;
         self.tree = Tree::default();
         self.tree.next = Some(Go::Open);
         self.view = View::Tree;
@@ -205,13 +204,12 @@ impl App {
         import::import(&dir, file)?;
         self.open(&dir, window, cx)?;
         let app = cx.entity().downgrade();
-        let next =
-            Notification::success("The tree is imported. Next, Claude can verify it with you, person by person.");
+        let next = Notification::success("The tree is imported. Next, an AI can verify it with you, person by person.");
         let next = next.autohide(false).action(move |_, _, cx| {
             let app = app.clone();
             Button::new("verify-next").primary().label("Show me").on_click(cx.listener(move |this, _, window, cx| {
                 this.dismiss(window, cx);
-                app.update(cx, |app, cx| app.show(View::Agent, window, cx)).ok();
+                app.update(cx, |app, cx| app.show(View::Research, window, cx)).ok();
             }))
         });
         window.push_notification(next, cx);
@@ -230,15 +228,16 @@ impl App {
         self.people().get(self.tree.inspecting?)
     }
 
-    fn count_hidden(&mut self) {
-        self.agent.count_hidden(self.project.as_ref().map_or(&[], |project| &project.people));
+    fn measure(&mut self) {
+        if let Some(project) = &self.project {
+            self.research.measure(project);
+        }
     }
 
     /// Reads the folder again. Nothing moves unless a file has changed.
     pub fn reload(&mut self) -> Outcome {
         let Some(old) = &self.project else { return Ok(()) };
         let new = project::open(&old.path)?;
-        self.agent.read_proposals(&new.path);
         if new != *old {
             if old.people.is_empty() || new.people.is_empty() {
                 self.tree = Tree::default();
@@ -253,7 +252,7 @@ impl App {
             }
             self.project = Some(new);
         }
-        self.count_hidden();
+        self.measure();
         if let Some(p) = self.inspected() {
             self.note = self.note_of(PEOPLE, &p.id)?;
         }
@@ -278,7 +277,11 @@ impl App {
 
     pub fn select(&mut self, i: usize) -> Outcome {
         self.note = self.note_of(PEOPLE, &self.people()[i].id)?;
-        self.view = View::Tree;
+        if self.view == View::Research {
+            self.research.tab = Tab::Person;
+        } else {
+            self.show_view(View::Tree);
+        }
         self.panel = Side::Person;
         self.form = None;
         self.tree.inspecting = Some(i);
@@ -297,7 +300,8 @@ impl App {
     pub fn click_source(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.unsaved(window, cx) {
             let outcome = self.read_source(id);
-            (self.view, self.form) = (View::Sources, None);
+            self.show_view(View::Sources);
+            self.form = None;
             self.focus.focus(window, cx);
             self.report(outcome, window, cx);
         }
@@ -316,16 +320,16 @@ impl App {
 
     pub fn show(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         if !self.unsaved(window, cx) {
-            (self.view, self.form) = (view, None);
+            self.show_view(view);
+            self.form = None;
             self.focus.focus(window, cx);
-            if view == View::Agent && !self.agent.is_ready() {
-                self.look_for_claude(cx);
-            }
-            if view == View::Usage {
-                self.read_plan(60, cx);
-            }
             cx.notify();
         }
+    }
+
+    fn show_view(&mut self, view: View) {
+        self.switch_canvas(view);
+        self.view = view;
     }
 
     pub fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -341,7 +345,8 @@ impl App {
     fn show_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if !self.unsaved(window, cx) {
             self.close_panel(window, cx);
-            (self.view, self.panel) = (View::Tree, side);
+            self.show_view(View::Tree);
+            self.panel = side;
         }
     }
 
@@ -446,7 +451,8 @@ impl App {
     /// Someone not related to anyone yet
     fn new_person(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.is_some() && !self.unsaved(window, cx) {
-            (self.view, self.panel) = (View::Tree, Side::Person);
+            self.show_view(View::Tree);
+            self.panel = Side::Person;
             self.form = Some(Form::new_person("", window, cx));
             cx.notify();
         }
@@ -481,8 +487,7 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = match self.view {
             View::Sources if self.project.is_some() => self.sources_view(cx).into_any_element(),
-            View::Agent if !self.people().is_empty() => self.agent_view(cx).into_any_element(),
-            View::Usage if self.project.is_some() => self.usage_view(cx).into_any_element(),
+            View::Research if !self.people().is_empty() => self.research_view(window, cx).into_any_element(),
             _ if self.people().is_empty() => self.start_view(cx),
             _ => self.tree_view(window, cx).into_any_element(),
         };
@@ -522,7 +527,7 @@ impl Render for App {
 
 impl App {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let tree = self.view == View::Tree && !self.people().is_empty();
+        let tree = self.view != View::Sources && !self.people().is_empty();
         if !tree || window.has_focused_input(cx) || event.keystroke.modifiers.modified() {
             return;
         }
@@ -608,15 +613,31 @@ impl App {
             )
     }
 
+    /// How large a view is
+    pub fn room(&self, window: &Window) -> Size<Pixels> {
+        let window = window.viewport_size();
+        size(window.width - ACTIVITY_WIDTH, window.height - TITLE_HEIGHT)
+    }
+
+    /// The tree at the top left of a view, with what the research has to say on its cards
+    pub fn canvas(
+        &mut self,
+        marks: Vec<Mark>,
+        room: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let room = size(f32::from(room.width).max(1.0), f32::from(room.height).max(1.0));
+        self.tree.marks = marks;
+        let project = self.project.as_ref().unwrap();
+        self.tree.render(&project.people, point(ACTIVITY_WIDTH, TITLE_HEIGHT), room, window, cx)
+    }
+
     fn tree_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let side = self.tree.inspecting.is_some() || self.form.is_some() || !matches!(self.panel, Side::Person);
-        let origin = point(ACTIVITY_WIDTH, TITLE_HEIGHT);
-        let mut room = window.viewport_size();
-        room.width -= origin.x + if side { PANEL_WIDTH } else { px(0.0) };
-        room.height -= origin.y;
-        let room = size(f32::from(room.width).max(1.0), f32::from(room.height).max(1.0));
-        let project = self.project.as_ref().unwrap();
-        let tree = self.tree.render(&project.people, origin, room, window, cx);
+        let mut room = self.room(window);
+        room.width -= if side { PANEL_WIDTH } else { px(0.0) };
+        let tree = self.canvas(Vec::new(), room, window, cx);
         div()
             .size_full()
             .flex()
@@ -744,7 +765,7 @@ impl App {
     }
 
     /// The buttons over the tree
-    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let go = |go: Go| {
             cx.listener(move |app: &mut App, _: &ClickEvent, _, cx| {
                 app.tree.next = Some(go);
@@ -938,6 +959,37 @@ pub mod tests {
         test.act(|window, cx| window.click("ok", cx));
         assert!(dir.path().join(".trash/Letters 1944 45.md").exists());
         assert!(app.read_with(&test.cx, |app, _| app.source.is_none() && app.form.is_none()));
+    }
+
+    #[gpui_kit::test]
+    async fn list_a_place_to_search(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path();
+        import::import(tree, Path::new(FAMILY)).unwrap();
+        let mut test = Test::start(tree, cx).await;
+        let app = test.app.clone();
+        test.act(|window, cx| window.click("Research", cx));
+        test.act(|window, cx| window.click("add-resource", cx));
+        test.act(|window, cx| window.input("Graves", cx)); // the title has the focus
+        test.act(|window, cx| window.click("url", cx));
+        test.act(|window, cx| window.input("https://example.org", cx));
+        for button in ["graves", "deaths", "login", "save"] {
+            test.act(|window, cx| window.click(button, cx));
+        }
+        let file = tree.join("resources/Graves.md");
+        let text = "---\ntitle: Graves\nurl: https://example.org\ncovers: deaths, graves\nlogin: true\n---\n";
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(app.read_with(&test.cx, |app, _| app.source.clone()).unwrap(), "Graves");
+        // by hand
+        fs::write(&file, text.replace("deaths,", "sermons,")).unwrap();
+        test.act(|_, cx| app.update(cx, |app, _| app.reload())).unwrap();
+        for button in ["edit", "births", "login", "save"] {
+            test.act(|window, cx| window.click(button, cx));
+        }
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("covers: births, graves, sermons\n") && !text.contains("login"), "{text}");
+        test.act(|window, cx| window.click("Research", cx));
+        test.act(|window, _| assert!(window.try_find("add-resource").is_none()));
     }
 
     #[gpui_kit::test]
