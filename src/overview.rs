@@ -161,6 +161,7 @@ fn app_name(by: &str) -> String {
         "" => "AI".into(),
         "claude-ai" => "Claude".into(),
         "claude-code" => "Claude Code".into(),
+        by if by.starts_with("local-agent-mode") => "Claude".into(), // the desktop app when it works on a task
         "codex-mcp-client" => "Codex".into(),
         by => by.into(),
     }
@@ -525,7 +526,8 @@ impl App {
         let more = last.len().saturating_sub(rows.len());
         let more = (more > 0).then(|| small(format!("and {}", count(more, "more person", "more people")), cx));
         let go = say("say-go-on", "Go on", "Go on with the research of my family tree in Heartwood.".into()).small();
-        let head = div().flex_1().font_weight(FontWeight::BOLD).child(format!("Last worked on {day} by {by}"));
+        let head =
+            div().flex_1().min_w_0().font_weight(FontWeight::BOLD).child(format!("Last worked on {day} by {by}"));
         Some(
             card(cx)
                 .p_3()
