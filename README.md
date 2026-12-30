@@ -151,8 +151,11 @@ Preferences, "Integrations", has the steps for each app and copies the setup. Fo
 2. In the Claude app, open Settings, then Desktop app, and click "Manage" beside Extensions. In older versions: Settings,
    then Extensions.
 3. Click "Advanced settings", then "Install Extension…", and choose the file that you saved.
-4. It asks for a folder: choose the folder of your tree.
-5. Start a new chat and write: "Go on with the research of my family tree in Heartwood."
+4. Start a new chat and write: "Go on with the research of my family tree in Heartwood."
+
+The AI works on the tree that is open in Heartwood and says which one that is. If none is open, it asks you to open one. If
+you open another tree during a chat, it writes nothing there before it has asked you. To tie an app to one tree, put its
+folder behind `--mcp`.
 
 You install it once. The extension holds a copy of Heartwood, but starts the one that you opened last if that is not older,
 so after an update only quit the Claude app and start it again. On Windows, quit it before you replace a program that it is using.
@@ -164,7 +167,7 @@ ends in `.zip`, extract it, and choose the extracted folder with "Install Unpack
 For Claude Code:
 
 ```sh
-claude mcp add --scope user heartwood -- path/to/heartwood --mcp path/to/tree
+claude mcp add --scope user heartwood -- path/to/heartwood --mcp
 ```
 
 ChatGPT for the desktop, Codex and other apps run local MCP servers too and take the same command. They are not tested yet.

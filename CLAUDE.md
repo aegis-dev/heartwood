@@ -32,7 +32,8 @@ cargo fmt && cargo clippy
   proposes. `src/skills.rs` and the texts in `src/skills/` tell it how to work: keep them short and true for any
   region. What is special to one goes into a guide that the AI opens when it needs it.
 - `src/extension.rs` packs this program as an extension for the Claude desktop app, and writes the setup for other apps.
-  A second one is for trees that are not in Heartwood: `--mcp` without a folder. `ONLY_IN_HEARTWOOD` in `src/mcp.rs` lists
+  It works on the tree that is open in the window (`choose` in `src/mcp.rs`), and tools that write name their tree.
+  A second one is for trees that are not in Heartwood: `--mcp --documents=folder`. `ONLY_IN_HEARTWOOD` in `src/mcp.rs` lists
   the tools that it lacks, so a new tool is in both unless it is named there. `skills/rules.md` is for both,
   `skills/project.md` and `skills/elsewhere.md` for one each.
   The steps for installing it are under Integrations in `src/preferences.rs`; one more app gets a line in `PROGRAMS`.

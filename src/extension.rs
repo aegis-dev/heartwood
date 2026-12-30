@@ -14,8 +14,8 @@ use zip::write::SimpleFileOptions;
 /// Whose tree the AI works on
 #[derive(Clone)]
 pub enum For {
-    /// One in Heartwood, and the folder to suggest
-    Heartwood(Option<PathBuf>),
+    /// The one that is open in Heartwood
+    Heartwood,
     /// One that is kept elsewhere, and the folder of documents
     Elsewhere(Option<PathBuf>),
 }
@@ -23,7 +23,7 @@ pub enum For {
 impl For {
     pub fn file(&self) -> &'static str {
         match self {
-            For::Heartwood(_) => "Heartwood.mcpb",
+            For::Heartwood => "Heartwood.mcpb",
             For::Elsewhere(_) => "Heartwood research tools.mcpb",
         }
     }
@@ -45,25 +45,14 @@ fn manifest(program: &str, whose: &For) -> Value {
     });
     // both can be installed at once, so their names differ
     let (name, title, about, more, args, settings) = match whose {
-        For::Heartwood(tree) => {
-            let mut folder = json!({
-                "type": "directory",
-                "title": "Family tree",
-                "description": "The folder of the tree, as you open it in Heartwood",
-                "required": true,
-            });
-            if let Some(tree) = tree {
-                folder["default"] = json!(tree);
-            }
-            (
-                "heartwood",
-                "Heartwood",
-                "Check and develop a family tree that is kept in Heartwood",
-                "The AI reads the tree and proposes changes. You accept or reject them in Heartwood.",
-                json!(["--mcp", "${user_config.tree}", "--living=${user_config.living}", NEWEST]),
-                json!({"tree": folder, "living": living}),
-            )
-        }
+        For::Heartwood => (
+            "heartwood",
+            "Heartwood",
+            "Check and develop the family tree that is open in Heartwood",
+            "The AI reads the tree and proposes changes. You accept or reject them in Heartwood.",
+            json!(["--mcp", "--living=${user_config.living}", NEWEST]),
+            json!({"living": living}),
+        ),
         For::Elsewhere(_) => (
             "heartwood-research",
             "Heartwood research tools",
@@ -139,10 +128,10 @@ pub enum Setup {
 /// The setup for other programs that speak the Model Context Protocol
 pub fn setup(form: Setup, whose: &For) -> Result<String, String> {
     let (name, args) = match whose {
-        For::Heartwood(tree) => ("heartwood", vec!["--mcp".into(), tree.as_deref().map(text).unwrap_or_default()]),
+        For::Heartwood => ("heartwood", vec!["--mcp".to_string()]),
         For::Elsewhere(folder) => {
-            let folder = folder.as_ref().map(|folder| format!("--documents={}", folder.display()));
-            ("heartwood-research", ["--mcp".into()].into_iter().chain(folder).collect())
+            let folder = folder.as_deref().map(text).unwrap_or_default();
+            ("heartwood-research", vec!["--mcp".into(), format!("--documents={folder}")])
         }
     };
     let own = text(&own()?);
@@ -196,10 +185,10 @@ fn holds_the_program() {
     let file = dir.path().join("a.mcpb");
     let own = dir.path().join("own");
     std::fs::write(&own, "program").unwrap();
-    pack(&own, &file, &For::Heartwood(Some("/a tree".into()))).unwrap();
+    pack(&own, &file, &For::Heartwood).unwrap();
     let mut zip = zip::ZipArchive::new(File::open(file).unwrap()).unwrap();
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
-    assert_eq!(manifest["user_config"]["tree"]["default"], "/a tree");
+    assert!(manifest["user_config"]["tree"].is_null(), "it follows the window");
     let program = manifest["server"]["entry_point"].as_str().unwrap();
     assert_eq!(std::io::read_to_string(zip.by_name(program).unwrap()).unwrap(), "program");
 }
@@ -221,11 +210,10 @@ fn lets_the_newest_work() {
 #[test]
 fn needs_no_tree() {
     let manifest = manifest("heartwood", &For::Elsewhere(None));
-    assert!(manifest["user_config"]["tree"].is_null());
     assert_eq!(manifest["server"]["mcp_config"]["args"][1], "--documents=${user_config.documents}");
     let elsewhere = For::Elsewhere(Some("/scans".into()));
     assert!(setup(Setup::Json, &elsewhere).unwrap().contains("--documents=/scans"));
-    let tree = For::Heartwood(Some("/Ann's tree".into()));
-    assert!(setup(Setup::ClaudeCode, &tree).unwrap().contains(" heartwood -- '"));
-    assert!(setup(Setup::Codex, &tree).unwrap().ends_with("args = [\"--mcp\",\"/Ann's tree\"]\n"));
+    let elsewhere = For::Elsewhere(Some("/Ann's scans".into()));
+    assert!(setup(Setup::Codex, &elsewhere).unwrap().ends_with("args = [\"--mcp\",\"--documents=/Ann's scans\"]\n"));
+    assert!(setup(Setup::ClaudeCode, &For::Heartwood).unwrap().contains(" heartwood -- '"));
 }

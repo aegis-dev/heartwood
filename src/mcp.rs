@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 pub struct Server {
-    tree: PathBuf,
+    /// The one that the last request was about, or empty before the first
+    tree: RefCell<PathBuf>,
+    /// Does it work on the tree that is open in Heartwood, whichever that is?
+    follows: bool,
     /// May living people be named?
     living: bool,
     /// What the AI app calls itself
@@ -31,21 +34,57 @@ struct Elsewhere {
     documents: Option<PathBuf>,
 }
 
-/// Answers until the app closes the connection
-pub fn serve(tree: PathBuf, living: bool) {
-    Server { tree, living, client: Default::default(), elsewhere: None }.run();
+/// Answers until the app closes the connection. Without a tree it is about the one that is open in Heartwood.
+pub fn serve(tree: Option<PathBuf>, living: bool) {
+    let follows = tree.is_none();
+    let tree = RefCell::new(tree.unwrap_or_default());
+    Server { tree, follows, living, client: Default::default(), elsewhere: None }.run();
+}
+
+/// Which tree the next request is about. `used` was the last one, `open` is the one in Heartwood, `window` says if the
+/// user sees it, and `begins` if the request tells the AI which tree it is.
+fn choose(used: &Path, open: Option<PathBuf>, window: bool, begins: bool) -> Result<PathBuf, String> {
+    let name = |tree: &Path| tree.file_name().unwrap_or(tree.as_os_str()).to_string_lossy().into_owned();
+    let Some(open) = open.filter(|tree| tree.is_dir()) else {
+        return Err(
+            "No tree is open in Heartwood. Ask the user to start Heartwood and to open their tree there, or to make \
+                    a new one. Then try again."
+                .into(),
+        );
+    };
+    if used == open {
+        return Ok(open); // also when the window was closed meanwhile
+    }
+    if !window {
+        return Err(format!(
+            "Heartwood is not running. Ask the user to start it and to open the tree they want to work on. The last one \
+             was \"{}\", which opens by itself. Then try again.",
+            name(&open)
+        ));
+    }
+    if !used.as_os_str().is_empty() && !begins {
+        return Err(format!(
+            "Nothing was done: the user has opened another tree in Heartwood, \"{}\" instead of \"{}\". If this \
+             conversation was about \"{1}\", ask the user whether to go on with \"{0}\" or to open \"{1}\" again. To work on \
+             the one that is open now, call `read_progress` first.",
+            name(&open),
+            name(used)
+        ));
+    }
+    Ok(open)
 }
 
 /// The same without a tree in Heartwood
 pub fn serve_elsewhere(documents: Option<PathBuf>, living: bool) {
     // the user chose the folder of their tree in the extension for trees that are kept elsewhere
     if let Some(tree) = documents.as_ref().filter(|folder| folder.join(project::PEOPLE).is_dir()) {
-        return serve(tree.clone(), living);
+        return serve(Some(tree.clone()), living);
     }
     match settings::no_tree() {
         Ok(tree) => {
             let elsewhere = Some(Elsewhere { documents });
-            Server { tree, living, client: Default::default(), elsewhere }.run()
+            let tree = RefCell::new(tree);
+            Server { tree, follows: false, living, client: Default::default(), elsewhere }.run()
         }
         Err(e) => eprintln!("{e}"),
     }
@@ -62,6 +101,8 @@ const ONLY_IN_HEARTWOOD: [&str; 8] = [
     "read_progress",
     "log_research",
 ];
+/// These write something down, so they say for which tree: the user can open another one during a conversation
+const WRITE: [&str; 4] = ["propose", "suggest_resource", "write_note", "log_research"];
 /// These read a tree, which can also be a GEDCOM file
 const READ_TREE: [&str; 6] = ["find_people", "read_person", "check_tree", "next_people", "list_sources", "read_source"];
 /// What is said differently without a tree
@@ -116,6 +157,9 @@ const START_ELSEWHERE: &str = "\
   `start_task` first: it says how to do it.";
 
 const START: &str = "\
+- You work on the tree that is open in Heartwood. `start_task` and `read_progress` tell its name: say it to the user in your
+  first sentence, and go on without waiting for an answer. If the user seems to mean another tree, ask them to open that
+  one in Heartwood. If none is open, ask them to open one.
 - The user has the program Heartwood open beside this conversation. There they see what you do, decide about your
   proposals and answer your questions.
 - Earlier conversations, perhaps with another AI, have worked on this tree. When the user wants to go on, or to develop or
@@ -135,6 +179,14 @@ fn start_task() -> Value {
         }},
         "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
     })
+}
+
+/// Which tree it is, at the beginning of a conversation
+fn named(reader: &Reader) -> String {
+    let name = &reader.project.name;
+    format!(
+        "You work on the tree \"{name}\". Tell the user so, and give this name as `tree` to the tools that write.\n\n"
+    )
 }
 
 fn text<'a>(input: &'a Value, key: &str) -> &'a str {
@@ -173,13 +225,19 @@ fn tools() -> Value {
                 the person, their grave or house, not a page of a register"},
         }),
     );
-    let tool = |name: &str, description: &str, required: &[&str], properties: Value| {
+    let tool = |name: &str, description: &str, required: &[&str], mut properties: Value| {
+        let mut required = required.to_vec();
+        if WRITE.contains(&name) {
+            properties["tree"] = json!({"type": "string", "description": "The name of the tree that this is for, as \
+                `start_task` and `read_progress` tell it"});
+            required.push("tree");
+        }
         json!({
             "name": name,
             "description": description,
             "inputSchema": {"type": "object", "properties": properties, "required": required},
             // proposing leaves the tree as it is too
-            "annotations": {"readOnlyHint": !["propose", "suggest_resource", "write_note", "log_research"].contains(&name),
+            "annotations": {"readOnlyHint": !WRITE.contains(&name),
                 "destructiveHint": false, "openWorldHint": name == "open_page"},
         })
     };
@@ -382,7 +440,10 @@ impl Server {
                 });
                 json!({"prompts": prompts.collect::<Vec<_>>()})
             }
-            "prompts/get" => match self.task(text(params, "name"), text(&params["arguments"], "person")) {
+            "prompts/get" => match self
+                .settle(true)
+                .and_then(|()| self.task(text(params, "name"), text(&params["arguments"], "person")))
+            {
                 Ok(task) => json!({"messages": [{"role": "user", "content": {"type": "text", "text": task}}]}),
                 Err(e) => return failed(id, -32602, &e),
             },
@@ -403,19 +464,33 @@ impl Server {
         Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
     }
 
+    fn tree(&self) -> PathBuf {
+        self.tree.borrow().clone()
+    }
+
+    /// Turns to the tree that is open now
+    fn settle(&self, begins: bool) -> Result<(), String> {
+        if self.follows {
+            let tree = choose(&self.tree(), settings::open_tree(), settings::is_open(), begins)?;
+            self.tree.replace(tree);
+        }
+        Ok(())
+    }
+
     /// So that the user sees in the window what is asked and answered
     fn watched(&self, tool: &str, input: &Value) -> Result<Vec<Shown>, String> {
         if self.elsewhere.is_some() {
             return self.call(tool, input);
         }
-        let call = activity::ask(&self.tree, &self.client.borrow(), tool, input);
+        self.settle(["start_task", "read_progress"].contains(&tool))?;
+        let call = activity::ask(&self.tree(), &self.client.borrow(), tool, input);
         let result = self.call(tool, input);
         let shown = result.as_deref().unwrap_or_default().iter();
         let texts =
             shown.clone().filter_map(|shown| if let Shown::Text(text) = shown { Some(text.as_str()) } else { None });
         let text = result.as_ref().err().cloned().unwrap_or_else(|| texts.collect::<Vec<_>>().join("\n"));
         let pictures = shown.filter(|shown| matches!(shown, Shown::Picture(_))).count();
-        activity::answer(&self.tree, &call, &text, pictures, result.is_err());
+        activity::answer(&self.tree(), &call, &text, pictures, result.is_err());
         result
     }
 
@@ -428,24 +503,31 @@ impl Server {
             _ => None,
         };
         // read each time: the user and other programs change the files meanwhile
-        let reader = Reader::open(exported.as_ref().unwrap_or(&self.tree), self.living)?;
+        let reader = Reader::open(exported.as_ref().unwrap_or(&self.tree()), self.living)?;
+        let (name, meant) = (&reader.project.name, text(input, "tree"));
+        if WRITE.contains(&tool) && project::key(name) != project::key(meant) {
+            return Err(format!(
+                "Nothing was written: this is for the tree \"{meant}\", and \"{name}\" is the one that you work on. If the \
+                 user has opened another tree meanwhile, ask which one they want. Else give \"{name}\" as `tree`."
+            ));
+        }
         let resources = self.elsewhere.is_none().then_some(&reader.project.resources[..]);
         match tool {
             "open_page" => {
                 if self.elsewhere.is_none()
-                    && web::for_browser(&self.tree, &reader.project.resources, text(input, "url"))?
+                    && web::for_browser(&self.tree(), &reader.project.resources, text(input, "url"))?
                 {
                     return Ok(vec![Shown::Text(BROWSER.into())]);
                 }
                 let again = input["again"].as_bool().unwrap_or(false);
-                let page = web::open(&self.tree, resources, text(input, "url"), again)?;
+                let page = web::open(&self.tree(), resources, text(input, "url"), again)?;
                 let Some((url, scans)) = web::listed_scan(&page, part(input))? else {
                     return web::show(&page, part(input), text(input, "find"));
                 };
                 if !text(input, "find").is_empty() {
                     return Err("This book is only pictures, and only text can be searched.".into());
                 }
-                let scan = web::open(&self.tree, resources, &url, again)?;
+                let scan = web::open(&self.tree(), resources, &url, again)?;
                 let about =
                     format!("Page {} of {scans}. Its own address, for `zoom` and as evidence: {url}", part(input));
                 Ok([vec![Shown::Text(about)], web::show(&scan, 1, "")?].into_iter().flatten().collect())
@@ -457,7 +539,7 @@ impl Server {
             "zoom" => {
                 let path = match text(input, "url") {
                     "" => self.document(&reader, text(input, "name"))?,
-                    url => web::open(&self.tree, resources, url, false)?.body,
+                    url => web::open(&self.tree(), resources, url, false)?.body,
                 };
                 let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the picture: {e}"))?;
                 let area = input["area"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_f64()? as f32));
@@ -483,13 +565,13 @@ impl Server {
                 Err(format!("\"{name}\" is not a kind of file that can be read here."))
             };
         }
-        let attached = documents(&self.tree);
+        let attached = documents(&self.tree());
         if attached.iter().any(|file| file == name) {
-            return Ok(web::documents_dir(&self.tree)?.join(name));
+            return Ok(web::documents_dir(&self.tree())?.join(name));
         }
         if let Some(file) = reader.source_files().find(|file| *file == name) {
             let file = crate::import::percent_decode(file);
-            return project::attachment(&self.tree, &file).ok_or("This file is not in the tree.".into());
+            return project::attachment(&self.tree(), &file).ok_or("This file is not in the tree.".into());
         }
         Err(format!("There is no document \"{name}\". `list_documents` has the names of what is attached."))
     }
@@ -500,8 +582,8 @@ impl Server {
             "find_people" => Ok(reader.find_people(text(input, "words"))),
             "read_person" => reader.person(text(input, "id")),
             "check_tree" => Ok(format!("{}\n\n{}", reader.overview(), reader.check())),
-            "next_people" => reader.next_people(text(input, "from"), &proposals::list(&self.tree)),
-            "read_progress" => reader.progress(&proposals::list(&self.tree)),
+            "next_people" => reader.next_people(text(input, "from"), &proposals::list(&self.tree())),
+            "read_progress" => Ok(format!("{}{}", named(reader), reader.progress(&proposals::list(&self.tree()))?)),
             "log_research" => self.log(reader, input),
             "read_guide" => {
                 let guide = skills::GUIDES.iter().find(|(name, _, _)| *name == text(input, "name").to_lowercase());
@@ -511,7 +593,7 @@ impl Server {
             "list_documents" if self.elsewhere.is_some() => self.own_files(text(input, "words")),
             "list_documents" => {
                 let words = text(input, "words").to_lowercase();
-                let mut names = documents(&self.tree);
+                let mut names = documents(&self.tree());
                 names.retain(|name| words.split_whitespace().all(|word| name.to_lowercase().contains(word)));
                 Ok(if names.is_empty() { "There are none.".into() } else { names.join("\n") })
             }
@@ -522,7 +604,7 @@ impl Server {
             "read_notes" => reader.notes(text(input, "title")),
             "propose" => self.keep(&proposal(reader, input)?),
             "start_task" => self.task(text(input, "task"), text(input, "person")),
-            "write_note" => write_note(&self.tree, text(input, "title"), text(input, "text")),
+            "write_note" => write_note(&self.tree(), text(input, "title"), text(input, "text")),
             _ => Err(format!("There is no tool \"{tool}\".")),
         }
     }
@@ -543,9 +625,9 @@ impl Server {
         if self.elsewhere.is_some() {
             return Ok(format!("{}\n{task}", skills::ELSEWHERE));
         }
-        let reader = Reader::open(&self.tree, self.living)?;
-        let state = if name == "tree" { reader.progress(&proposals::list(&self.tree))? } else { reader.overview() };
-        Ok(format!("{}\n{task}\n\nThe tree: {state}\n\nResources:\n{}", skills::RULES, reader.resources()?))
+        let reader = Reader::open(&self.tree(), self.living)?;
+        let state = if name == "tree" { reader.progress(&proposals::list(&self.tree()))? } else { reader.overview() };
+        Ok(format!("{}\n{task}\n\n{}{state}\n\nResources:\n{}", skills::RULES, named(&reader), reader.resources()?))
     }
 
     /// What was done, for the user and for the next conversation
@@ -580,7 +662,7 @@ impl Server {
             next: text(input, "next").into(),
             by: self.client.borrow().clone(),
         };
-        log::add(&self.tree, &reader.project.logs, person, &entry)?;
+        log::add(&self.tree(), &reader.project.logs, person, &entry)?;
         Ok("Written down. The user sees it in Heartwood, and `read_progress` shows it to the next conversation.".into())
     }
 
@@ -646,7 +728,7 @@ impl Server {
             return Err(format!("\"{name}\" is not a GEDCOM file (.ged or .gdz)."));
         }
         let bytes = std::fs::read(&file).map_err(|e| format!("Could not read {name}: {e}"))?;
-        let trees = web::documents_dir(&self.tree)?;
+        let trees = web::documents_dir(&self.tree())?;
         let made = trees.join(format!("{:016x}", hash(&bytes)));
         let title = project::file_name(&file.file_stem().unwrap_or_default().to_string_lossy());
         if !made.join(&title).is_dir() {
@@ -669,15 +751,15 @@ impl Server {
 
     fn keep(&self, proposal: &Proposal) -> Result<String, String> {
         let same = |p: &&Proposal| Proposal { number: 0, ..Proposal::clone(p) } == *proposal;
-        if let Some(same) = proposals::list(&self.tree).iter().find(same) {
+        if let Some(same) = proposals::list(&self.tree()).iter().find(same) {
             return Err(format!("You have proposed this already, it is number {}.", same.number));
         }
-        let number = proposals::add(&self.tree, proposal)?;
+        let number = proposals::add(&self.tree(), proposal)?;
         Ok(format!("Proposal {number} waits for the user's decision."))
     }
 
     fn proposals(&self, reader: &Reader) -> String {
-        let lines = proposals::list(&self.tree).into_iter().map(|p| {
+        let lines = proposals::list(&self.tree()).into_iter().map(|p| {
             let person = reader.project.people.iter().position(|q| q.id == p.person).map(|i| reader.refer(i));
             let facts: Vec<String> = p.facts.iter().map(|fact| format!("{}: {}", fact.key, fact.new)).collect();
             let state = match p.state {
@@ -882,15 +964,43 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         import::import(dir.path(), Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
         let tree = dir.path().to_path_buf();
-        (dir, Server { tree, living, client: Default::default(), elsewhere: None })
+        let tree = RefCell::new(tree);
+        (dir, Server { tree, follows: false, living, client: Default::default(), elsewhere: None })
     }
 
-    fn call(server: &Server, tool: &str, input: Value) -> (String, bool) {
+    fn call(server: &Server, tool: &str, mut input: Value) -> (String, bool) {
+        if WRITE.contains(&tool) && input["tree"].is_null() {
+            input["tree"] = json!(server.tree().file_name().unwrap().to_string_lossy());
+        }
         let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": tool, "arguments": input}});
         let answer = server.answer(&message.to_string()).unwrap();
         let result = &answer["result"];
         (result["content"][0]["text"].as_str().unwrap().into(), !result["isError"].as_bool().unwrap())
+    }
+
+    #[test]
+    fn follows_the_open_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = ["Marsh", "Oakley"].map(|name| dir.path().join(name));
+        [&a, &b].into_iter().for_each(|tree| std::fs::create_dir(tree).unwrap());
+        let (none, open) = (Path::new(""), |tree: &Path| Some(tree.to_path_buf()));
+        assert!(choose(none, None, true, true).unwrap_err().contains("No tree is open"));
+        assert!(choose(none, open(&dir.path().join("gone")), true, true).unwrap_err().contains("No tree is open"));
+        assert!(choose(none, open(&a), false, true).unwrap_err().contains("not running"));
+        assert_eq!(choose(none, open(&a), true, false).unwrap(), a);
+        assert_eq!(choose(&a, open(&a), false, false).unwrap(), a, "the window was closed meanwhile");
+        let other = choose(&a, open(&b), true, false).unwrap_err();
+        assert!(other.contains("\"Oakley\" instead of \"Marsh\""), "{other}");
+        assert_eq!(choose(&a, open(&b), true, true).unwrap(), b);
+
+        // another conversation has turned to another tree
+        let (_dir, server) = server(false);
+        let note = |tree: &str| call(&server, "write_note", json!({"tree": tree, "title": "Hull", "text": "x"}));
+        assert!(note("Marsh").0.starts_with("Nothing was written"));
+        let name = server.tree().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(note(&name).1);
+        assert!(call(&server, "read_progress", json!({})).0.contains(&name));
     }
 
     #[test]
@@ -940,7 +1050,8 @@ mod tests {
         std::fs::write(documents.join("scans/key.pem"), "secret").unwrap();
         std::fs::write(folder.path().join("private.txt"), "secret").unwrap();
         let elsewhere = Some(Elsewhere { documents: Some(documents.clone()) });
-        let server = Server { tree, living: false, client: Default::default(), elsewhere };
+        let tree = RefCell::new(tree);
+        let server = Server { tree, follows: false, living: false, client: Default::default(), elsewhere };
         let ask =
             |method: &str| server.answer(&json!({"id": 1, "method": method}).to_string()).unwrap()["result"].clone();
 

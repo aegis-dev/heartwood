@@ -10,9 +10,7 @@ use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IndexPath, Selectable, StyledExt, ThemeConfig, ThemeMode, WindowExt,
-};
+use gpui_kit::component::{ActiveTheme, Icon, IndexPath, Selectable, StyledExt, ThemeConfig, ThemeMode, WindowExt};
 use gpui_kit::{
     AppContext, ClipboardItem, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     PathPromptOptions, Render, Rgba, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -43,8 +41,8 @@ const CLAUDE_STEPS: [&str; 5] = [
     "In the Claude desktop app, open Settings, then Desktop app, and click Manage beside Extensions. In older versions: \
      Settings, then Extensions.",
     "Click Advanced settings, then Install Extension…, and choose the file that you saved.",
-    "It asks for a folder. Choose the folder of your Heartwood tree, or for a tree elsewhere the folder with your scans \
-     and GEDCOM exports.",
+    "For a tree in Heartwood there is nothing to set. For one elsewhere, choose the folder with your scans and GEDCOM \
+     exports.",
     FIRST_WORDS,
     "Claude asks at first whether it may use a tool. Choose Always allow, so that it can work without you: they \
      change no person in your tree.",
@@ -303,13 +301,9 @@ impl Preferences {
             Program::Claude => self.claude_steps(cx).into_any_element(),
             program => {
                 let (form, last) = setup_for(program);
-                let tree = cx.global::<Settings>().folder.clone();
-                let inside = Button::new("copy-setup").label("Copy the setup").disabled(tree.is_none());
-                let inside = inside.on_click(move |_, window, cx| {
-                    if let Some(tree) = &tree {
-                        copy(extension::setup(form, &For::Heartwood(Some(tree.clone()))), window, cx);
-                    }
-                });
+                let inside = Button::new("copy-setup").label("Copy the setup");
+                let inside =
+                    inside.on_click(move |_, window, cx| copy(extension::setup(form, &For::Heartwood), window, cx));
                 let elsewhere = Button::new("copy-research-tools").label("Copy the setup…");
                 let elsewhere =
                     elsewhere.on_click(cx.listener(move |_, _, window, cx| copy_elsewhere(form, window, cx)));
@@ -325,18 +319,18 @@ impl Preferences {
     }
 
     fn claude_steps(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let save = |name: &'static str, whose: fn(Option<PathBuf>) -> For| {
+        let save = |name: &'static str, whose: For| {
             Button::new(name).label("Save…").on_click(cx.listener(move |_, _, window, cx| {
-                save_extension(whose(cx.global::<Settings>().folder.clone()), window, cx);
+                save_extension(whose.clone(), window, cx);
             }))
         };
-        let (inside, elsewhere) =
-            (save("save-extension", For::Heartwood), save("save-research-tools", |_| For::Elsewhere(None)));
+        let inside = save("save-extension", For::Heartwood);
+        let elsewhere = save("save-research-tools", For::Elsewhere(None));
         let choices = choices(inside, elsewhere, cx);
         let first = "Save the extension that fits, where you find it again, such as on the desktop.";
         let help = "If the window closes and nothing is installed, some versions of the Claude app are at fault. Rename the \
                     file so that it ends in .zip, extract it, and choose that folder with Install Unpacked Extension. \
-                    After an update of Heartwood, save and install the extension again.";
+                    You install it once: after an update, start Heartwood, then quit the Claude app and start it again.";
         let help = small(help, cx).pt_1();
         let rest: Vec<_> = (2..).zip(CLAUDE_STEPS).map(|(number, text)| step(number, text, cx)).collect();
         let steps = div().w_full().v_flex().gap_3().child(step(1, first, cx)).child(choices);
@@ -410,8 +404,7 @@ fn choices(inside: Button, elsewhere: Button, cx: &gpui_kit::App) -> gpui_kit::D
         let row = div().w_full().h_flex().gap_4().p_3().rounded_md().border_1().border_color(cx.theme().border);
         row.child(text).child(button.accessibility_label(title))
     };
-    let here =
-        "The AI reads it, and its proposals wait for you in the view Research. This is for the tree that is open now.";
+    let here = "The AI reads it, and its proposals wait for you in the view Research. It works on the tree that is open in Heartwood.";
     let there = "In another app or on a website, not in Heartwood. Choose a folder with your scans and GEDCOM exports, the only one that the AI \
                  may read. It tells you in the chat what to change.";
     let choices = div().w_full().pl(px(24.0)).v_flex().gap_2();

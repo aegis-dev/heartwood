@@ -70,21 +70,22 @@ fn main() {
         if options.len() < count && extension::hand_over(&options) {
             return;
         }
-        // without a folder, the AI works on a tree that is kept elsewhere
-        let tree = options.first().is_some_and(|first| !first.to_string_lossy().starts_with("--"));
+        // a folder is a tree for good. "${" begins the name of a setting that was left empty.
+        let tree = options.first().is_some_and(|first| !first.to_string_lossy().starts_with(['-', '$']));
         let tree = tree.then(|| options.remove(0).into());
         let has = |name: &str| options.iter().any(|option| option == name);
         // the extension writes what was chosen behind an equals sign
         let living = has("--living") || has("--living=true");
-        let Some(tree) = tree else {
-            let folder = options.iter().find_map(|option| option.to_str()?.strip_prefix("--documents="));
+        // the AI works on a tree that is kept elsewhere
+        if let Some(folder) = options.iter().find_map(|option| option.to_str()?.strip_prefix("--documents=")) {
             // a setting that was left empty comes as its name
-            let folder = folder.filter(|folder| !folder.is_empty() && !folder.starts_with("${"));
+            let folder = Some(folder).filter(|folder| !folder.is_empty() && !folder.starts_with("${"));
             return mcp::serve_elsewhere(folder.map(Into::into), living);
-        };
+        }
         return mcp::serve(tree, living);
     }
     settings::note_program();
+    let _open = settings::keep_open();
     let folder = first.and_then(|dir| std::path::absolute(dir).ok());
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);

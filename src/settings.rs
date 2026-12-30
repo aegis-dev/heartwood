@@ -2,6 +2,7 @@
 
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -77,9 +78,36 @@ fn file(name: &str) -> Option<PathBuf> {
     Some(dir.join("heartwood").join(name))
 }
 
-pub fn install(cx: &mut App) {
+fn read() -> Settings {
     let text = file("settings.json").and_then(|file| std::fs::read_to_string(file).ok());
-    cx.set_global::<Settings>(text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default());
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+pub fn install(cx: &mut App) {
+    cx.set_global(read());
+}
+
+/// The tree in the window that was opened last, for the program that an AI app has started
+pub fn open_tree() -> Option<PathBuf> {
+    read().folder
+}
+
+/// A file that each window keeps locked. The system lets go of it when the program ends, however that happens.
+fn lock() -> Option<File> {
+    let file = file("open.lock")?;
+    file.parent().map(std::fs::create_dir_all);
+    File::options().create(true).truncate(false).write(true).open(file).ok()
+}
+
+/// While this is kept, `is_open` is true
+pub fn keep_open() -> Option<File> {
+    lock().filter(|file| file.lock_shared().is_ok())
+}
+
+/// Is there a window of Heartwood?
+pub fn is_open() -> bool {
+    // where files can't be locked, nobody knows
+    lock().is_some_and(|file| file.try_lock().is_err())
 }
 
 pub fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
@@ -88,7 +116,7 @@ pub fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     if let (Some(file), Ok(text)) = (file("settings.json"), serde_json::to_string_pretty(settings)) {
         // only a convenience, so it may fail
         file.parent().map(std::fs::create_dir_all);
-        std::fs::write(file, text).ok();
+        crate::project::write(&file, text).ok();
     }
 }
 
