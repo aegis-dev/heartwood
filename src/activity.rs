@@ -1,7 +1,7 @@
 //! What goes back and forth between an AI and Heartwood. The program that the AI started writes each request and its
 //! answer down, and the window shows them as they come. It is a file in the computer's local data, one line of JSON each.
 
-use crate::settings::local_dir;
+use crate::settings::{self, local_dir};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
@@ -25,6 +25,8 @@ pub struct Call {
     pub at: u64,
     /// Which program asks
     pub by: String,
+    /// When the Heartwood that answers it was built
+    pub built: u64,
     pub tool: String,
     pub input: Value,
     pub answer: Option<Answer>,
@@ -69,6 +71,7 @@ pub fn ask(tree: &Path, by: &str, tool: &str, input: &Value) -> Call {
         id: format!("{}-{}-{number}", now(), std::process::id()),
         at: now(),
         by: by.into(),
+        built: settings::built(),
         tool: tool.into(),
         input: input.clone(),
         answer: None,

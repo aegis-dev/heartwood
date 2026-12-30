@@ -1,10 +1,13 @@
 //! How AI apps are told to start this program: an extension for the Claude desktop app, which is a zip file with the
 //! program and a description of it, and a text to paste for other apps.
 
+use crate::settings::{self, Program};
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -57,7 +60,7 @@ fn manifest(program: &str, whose: &For) -> Value {
                 "Heartwood",
                 "Check and develop a family tree that is kept in Heartwood",
                 "The AI reads the tree and proposes changes. You accept or reject them in Heartwood.",
-                json!(["--mcp", "${user_config.tree}", "--living=${user_config.living}"]),
+                json!(["--mcp", "${user_config.tree}", "--living=${user_config.living}", NEWEST]),
                 json!({"tree": folder, "living": living}),
             )
         }
@@ -67,7 +70,7 @@ fn manifest(program: &str, whose: &For) -> Value {
             "Research a family tree that you keep anywhere",
             "The AI learns how to verify people with records, reads old handwriting, registers and archives, and checks \
              trees that were exported as GEDCOM. You enter what you accept into your own tree.",
-            json!(["--mcp", "--documents=${user_config.documents}", "--living=${user_config.living}"]),
+            json!(["--mcp", "--documents=${user_config.documents}", "--living=${user_config.living}", NEWEST]),
             json!({
                 "documents": {
                     "type": "directory",
@@ -97,6 +100,25 @@ fn manifest(program: &str, whose: &For) -> Value {
         "prompts_generated": true,
         "compatibility": {"platforms": [platform]},
     })
+}
+
+/// The program inside the extension is started with this: it lets the Heartwood that the user opened last do the work,
+/// which is newer after an update
+pub const NEWEST: &str = "--newest";
+
+/// Is there one that is not older than this program?
+fn newer(noted: Option<Program>, own: &Path) -> Option<PathBuf> {
+    let noted = noted.filter(|noted| noted.built >= settings::built() && noted.path.is_file())?;
+    let same = noted.path.canonicalize().ok() == own.canonicalize().ok();
+    (!same).then_some(noted.path)
+}
+
+/// Speaks to the AI app in place of this program until the app is done. False if this one has to do it.
+pub fn hand_over(arguments: &[OsString]) -> bool {
+    let program = own().ok().and_then(|own| newer(settings::noted_program(), &own));
+    // input and output go straight to the other one
+    let started = program.and_then(|program| Command::new(program).arg("--mcp").args(arguments).spawn().ok());
+    started.is_some_and(|mut program| program.wait().is_ok())
 }
 
 fn own() -> Result<PathBuf, String> {
@@ -180,6 +202,20 @@ fn holds_the_program() {
     assert_eq!(manifest["user_config"]["tree"]["default"], "/a tree");
     let program = manifest["server"]["entry_point"].as_str().unwrap();
     assert_eq!(std::io::read_to_string(zip.by_name(program).unwrap()).unwrap(), "program");
+}
+
+#[test]
+fn lets_the_newest_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let [own, other] = ["own", "other"].map(|name| dir.path().join(name));
+    std::fs::write(&own, "").unwrap();
+    let noted = |path: &Path, built: u64| Some(Program { path: path.into(), built });
+    let now = settings::built();
+    assert!(newer(noted(&other, now), &own).is_none(), "it is gone");
+    std::fs::write(&other, "").unwrap();
+    assert_eq!(newer(noted(&other, now), &own), Some(other.clone()));
+    assert!(newer(noted(&other, now - 1), &own).is_none(), "it is older");
+    assert!(newer(noted(&own, now), &own).is_none() && newer(None, &own).is_none());
 }
 
 #[test]

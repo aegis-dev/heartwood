@@ -69,25 +69,51 @@ pub fn local_data() -> Option<PathBuf> {
     (!cfg!(test)).then(|| dir.join("heartwood").join("trees"))
 }
 
-fn file() -> Option<PathBuf> {
+fn file(name: &str) -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
     let dir = var("APPDATA").or_else(|| var("XDG_CONFIG_HOME")).or_else(|| Some(var("HOME")?.join(".config")))?;
-    Some(dir.join("heartwood").join("settings.json"))
+    Some(dir.join("heartwood").join(name))
 }
 
 pub fn install(cx: &mut App) {
-    let text = file().and_then(|file| std::fs::read_to_string(file).ok());
+    let text = file("settings.json").and_then(|file| std::fs::read_to_string(file).ok());
     cx.set_global::<Settings>(text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default());
 }
 
 pub fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let settings = cx.global_mut::<Settings>();
     change(settings);
-    if let (Some(file), Ok(text)) = (file(), serde_json::to_string_pretty(settings)) {
+    if let (Some(file), Ok(text)) = (file("settings.json"), serde_json::to_string_pretty(settings)) {
         // only a convenience, so it may fail
         file.parent().map(std::fs::create_dir_all);
         std::fs::write(file, text).ok();
     }
+}
+
+/// When this program was built, in seconds since 1970
+pub fn built() -> u64 {
+    env!("BUILT").parse().unwrap_or(0)
+}
+
+/// Where the program is whose window was opened last
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Program {
+    pub path: PathBuf,
+    pub built: u64,
+}
+
+/// For the copy of this program in the extension, so that it need not be installed again after each update
+pub fn note_program() {
+    if let (Some(file), Ok(path)) = (file("program.json"), std::env::current_exe()) {
+        file.parent().map(std::fs::create_dir_all);
+        let text = serde_json::to_string_pretty(&Program { path, built: built() }).expect("it is plain data");
+        // only a convenience, so it may fail
+        std::fs::write(file, text).ok();
+    }
+}
+
+pub fn noted_program() -> Option<Program> {
+    serde_json::from_str(&std::fs::read_to_string(file("program.json")?).ok()?).ok()
 }

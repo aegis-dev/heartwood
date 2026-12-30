@@ -154,6 +154,10 @@ Preferences, "Integrations", has the steps for each app and copies the setup. Fo
 4. It asks for a folder: choose the folder of your tree.
 5. Start a new chat and write: "Go on with the research of my family tree in Heartwood."
 
+You install it once. The extension holds a copy of Heartwood, but starts the one that you opened last if that is not older,
+so after an update only quit the Claude app and start it again. On Windows, quit it before you replace a program that it is using.
+The view Research tells you when the app still works with an older one.
+
 If the window closes and nothing was installed, which some versions of the app on Windows do, rename the file so that it
 ends in `.zip`, extract it, and choose the extracted folder with "Install Unpacked Extension" in the same place.
 

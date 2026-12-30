@@ -65,6 +65,11 @@ fn main() {
     let first = arguments.next();
     if first.as_ref().is_some_and(|first| first == "--mcp") {
         let mut options: Vec<_> = arguments.collect();
+        let count = options.len();
+        options.retain(|option| option != extension::NEWEST);
+        if options.len() < count && extension::hand_over(&options) {
+            return;
+        }
         // without a folder, the AI works on a tree that is kept elsewhere
         let tree = options.first().is_some_and(|first| !first.to_string_lossy().starts_with("--"));
         let tree = tree.then(|| options.remove(0).into());
@@ -79,6 +84,7 @@ fn main() {
         };
         return mcp::serve(tree, living);
     }
+    settings::note_program();
     let folder = first.and_then(|dir| std::path::absolute(dir).ok());
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);

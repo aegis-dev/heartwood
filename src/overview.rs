@@ -11,6 +11,7 @@ use crate::progress::{self, Progress, Stage};
 use crate::project::{self, Person, Project};
 use crate::proposals::{self, Proposal, State};
 use crate::research::{self, with_living};
+use crate::settings;
 use crate::tree::{Go, display_name, years};
 use crate::{preferences, web};
 use gpui_kit::TestSupportExt;
@@ -71,6 +72,8 @@ pub struct Research {
     copying: bool,
     /// How the file with the requests was when it was read
     seen: Option<(SystemTime, u64)>,
+    /// When this window was opened, as the requests have it
+    since: u64,
     _subscription: Subscription,
 }
 
@@ -123,6 +126,7 @@ impl Research {
             answer,
             copying: false,
             seen: None,
+            since: activity::now(),
             _subscription: subscription,
         }
     }
@@ -474,6 +478,7 @@ impl App {
         div()
             .v_flex()
             .gap_4()
+            .children(self.outdated(cx))
             .children(self.last_session(cx))
             .children(new.then(|| self.connect(cx)))
             .children(self.no_resources(cx))
@@ -524,6 +529,24 @@ impl App {
                 .child(div().flex().flex_wrap().gap_2().child(add).child(
                     say("say-suggest", "Let the AI suggest some", suggest.into()).small(),
                 ))
+        })
+    }
+
+    /// The AI app started its Heartwood before the update, and keeps it until it is closed itself
+    fn outdated(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let call = self.research.calls.last()?;
+        (call.at >= self.research.since && call.built < settings::built()).then(|| {
+            let app = app_name(&call.by);
+            let text = format!(
+                "Quit {app} completely and start it again. If this stays, connect it once more in Preferences, \"Integrations\"."
+            );
+            let open = Button::new("outdated").small().label("Integrations");
+            let open = open.on_click(|_, window, cx| preferences::open_integrations(window, cx));
+            card(cx)
+                .border_color(cx.theme().warning)
+                .child(div().font_weight(FontWeight::BOLD).child(format!("{app} still uses an older Heartwood")))
+                .child(div().text_color(cx.theme().muted_foreground).child(text))
+                .child(div().flex().child(open))
         })
     }
 
@@ -920,8 +943,15 @@ mod tests {
         });
         assert!(app.read_with(&test.cx, |app, _| app.tree.everyone), "all of the tree");
 
+        let file = activity::file(tree).unwrap();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = json!({"id": "0", "at": activity::now() + 1, "by": "claude-ai", "tool": "check_tree"});
+        fs::write(&file, format!("{old}\n")).unwrap(); // from before the requests said by which program
+        test.settle();
+        test.act(|window, _| window.find("outdated"));
         let call = activity::ask(tree, "claude-ai", "log_research", &json!({"person": "Edith Marsh"}));
         test.settle();
+        test.act(|window, _| assert!(window.try_find("outdated").is_none()));
         test.act(|window, cx| window.click("tab-activity", cx));
         let row = SharedString::from(format!("call {}", call.id));
         test.act(|window, cx| window.click(row, cx));
