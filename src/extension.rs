@@ -29,6 +29,9 @@ impl For {
     }
 }
 
+/// The logo, for the lists of the AI apps
+pub const ICON: &[u8] = include_bytes!("../icons/icon.png");
+
 fn manifest(program: &str, whose: &For) -> Value {
     let platform = if cfg!(windows) {
         "win32"
@@ -71,6 +74,7 @@ fn manifest(program: &str, whose: &For) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "description": about,
         "long_description": more,
+        "icon": "icon.png",
         "author": {"name": "Heartwood"},
         "server": {
             "type": "binary",
@@ -164,6 +168,8 @@ fn pack(own: &Path, to: &Path, whose: &For) -> Result<(), String> {
         let mut zip = ZipWriter::new(File::create(to)?);
         zip.start_file("manifest.json", SimpleFileOptions::default())?;
         zip.write_all(serde_json::to_string_pretty(&manifest(&program, whose))?.as_bytes())?;
+        zip.start_file("icon.png", SimpleFileOptions::default())?;
+        zip.write_all(ICON)?;
         zip.start_file(program.as_str(), SimpleFileOptions::default().unix_permissions(0o755))?;
         std::io::copy(&mut own, &mut zip)?;
         zip.finish()?;
@@ -182,6 +188,9 @@ fn holds_the_program() {
     let mut zip = zip::ZipArchive::new(File::open(file).unwrap()).unwrap();
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
     assert!(manifest["user_config"]["tree"].is_null(), "it follows the window");
+    let mut icon = Vec::new();
+    std::io::copy(&mut zip.by_name(manifest["icon"].as_str().unwrap()).unwrap(), &mut icon).unwrap();
+    assert!(icon == ICON && image::load_from_memory(&icon).is_ok());
     let program = manifest["server"]["entry_point"].as_str().unwrap();
     assert_eq!(std::io::read_to_string(zip.by_name(program).unwrap()).unwrap(), "program");
 }

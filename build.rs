@@ -1,5 +1,5 @@
 fn main() {
-    for path in ["icons/icon.ico", "src", "vendor", "Cargo.toml", "Cargo.lock"] {
+    for path in ["icons", "src", "vendor", "Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={path}");
     }
     // tells which of two programs with the same version is newer

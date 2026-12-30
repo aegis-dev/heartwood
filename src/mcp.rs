@@ -7,8 +7,8 @@ use crate::proposals::{self, Evidence, FACTS, Fact, NewResource, Proposal, State
 use crate::research::{Reader, hash};
 use crate::skills::{self, About};
 use crate::web::{self, Look, Shown, Zoom};
-use crate::{activity, attach, feedback, gedcom::clean, import, project, settings};
-use base64::Engine;
+use crate::{activity, attach, extension, feedback, gedcom::clean, import, project, settings};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::io::{BufRead, Write};
@@ -468,10 +468,12 @@ impl Server {
             "initialize" => {
                 let asked = text(params, "protocolVersion");
                 let version = VERSIONS.iter().find(|version| **version == asked).unwrap_or(&VERSIONS[0]);
+                let icon = format!("data:image/png;base64,{}", STANDARD.encode(extension::ICON));
+                let icon = json!({"src": icon, "mimeType": "image/png", "sizes": ["512x512"]});
                 let mut hello = json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {}, "prompts": {}},
-                    "serverInfo": {"name": "heartwood", "version": env!("CARGO_PKG_VERSION")},
+                    "serverInfo": {"name": "heartwood", "title": "Heartwood", "version": env!("CARGO_PKG_VERSION"), "icons": [icon]},
                 });
                 hello["instructions"] = json!(match self.elsewhere {
                     Some(_) => format!("{}\n{START_ELSEWHERE}", skills::ELSEWHERE),
@@ -510,7 +512,7 @@ impl Server {
                 let content = result.unwrap_or_else(|e| vec![Shown::Text(e)]).into_iter().map(|shown| match shown {
                     Shown::Text(text) => json!({"type": "text", "text": text}),
                     Shown::Picture(jpeg) => {
-                        let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
+                        let data = STANDARD.encode(jpeg);
                         json!({"type": "image", "data": data, "mimeType": "image/jpeg"})
                     }
                 });
