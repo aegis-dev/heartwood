@@ -1,27 +1,30 @@
-//! The second way to connect Claude: an extension for the Claude desktop app, a zip file with this program and a
-//! description of it.
+//! How AI apps are told to start this program: an extension for the Claude desktop app, which is a zip file with the
+//! program and a description of it, and a text to paste for other apps.
 
+use crate::settings::{self, Program};
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-/// Whose tree Claude works on
+/// Whose tree the AI works on
 #[derive(Clone)]
 pub enum For {
-    /// One in Heartwood, and the folder to suggest
-    Heartwood(Option<PathBuf>),
-    /// One that is kept elsewhere
-    Elsewhere,
+    /// The one that is open in Heartwood
+    Heartwood,
+    /// One that is kept elsewhere, and the folder of documents
+    Elsewhere(Option<PathBuf>),
 }
 
 impl For {
     pub fn file(&self) -> &'static str {
         match self {
-            For::Heartwood(_) => "Heartwood.mcpb",
-            For::Elsewhere => "Heartwood research tools.mcpb",
+            For::Heartwood => "Heartwood.mcpb",
+            For::Elsewhere(_) => "Heartwood research tools.mcpb",
         }
     }
 }
@@ -34,48 +37,30 @@ fn manifest(program: &str, whose: &For) -> Value {
     } else {
         "linux"
     };
-    let living = json!({
-        "type": "boolean",
-        "title": "Show people who may be alive",
-        "description": "Without this, people who may be alive are hidden from Claude",
-        "default": false,
-    });
     // both can be installed at once, so their names differ
     let (name, title, about, more, args, settings) = match whose {
-        For::Heartwood(tree) => {
-            let mut folder = json!({
-                "type": "directory",
-                "title": "Family tree",
-                "description": "The folder of the tree, as you open it in Heartwood",
-                "required": true,
-            });
-            if let Some(tree) = tree {
-                folder["default"] = json!(tree);
-            }
-            (
-                "heartwood",
-                "Heartwood",
-                "Check and develop a family tree that is kept in Heartwood",
-                "Claude reads the tree and proposes changes. You accept or reject them in Heartwood.",
-                json!(["--mcp", "${user_config.tree}", "--guide", "--living=${user_config.living}"]),
-                json!({"tree": folder, "living": living}),
-            )
-        }
-        For::Elsewhere => (
+        For::Heartwood => (
+            "heartwood",
+            "Heartwood",
+            "Check and develop the family tree that is open in Heartwood",
+            "The AI reads the tree and proposes changes. You accept or reject them in Heartwood.",
+            json!(["--mcp", NEWEST]),
+            json!({}),
+        ),
+        For::Elsewhere(_) => (
             "heartwood-research",
             "Heartwood research tools",
             "Research a family tree that you keep anywhere",
-            "Claude learns how to verify people with records, reads old handwriting, registers and archives, and checks \
+            "The AI learns how to verify people with records, reads old handwriting, registers and archives, and checks \
              trees that were exported as GEDCOM. You enter what you accept into your own tree.",
-            json!(["--mcp", "--documents=${user_config.documents}", "--living=${user_config.living}"]),
+            json!(["--mcp", "--documents=${user_config.documents}", NEWEST]),
             json!({
                 "documents": {
                     "type": "directory",
                     "title": "Documents and exported trees",
-                    "description": "Claude may read the scans, books and GEDCOM files in this folder. It changes nothing there",
+                    "description": "The AI may read the scans, books and GEDCOM files in this folder. It changes nothing there",
                     "required": false,
                 },
-                "living": living,
             }),
         ),
     };
@@ -99,15 +84,72 @@ fn manifest(program: &str, whose: &For) -> Value {
     })
 }
 
+/// The program inside the extension is started with this: it lets the Heartwood that the user opened last do the work,
+/// which is newer after an update
+pub const NEWEST: &str = "--newest";
+
+/// Is there one that is not older than this program?
+fn newer(noted: Option<Program>, own: &Path) -> Option<PathBuf> {
+    let noted = noted.filter(|noted| noted.built >= settings::built() && noted.path.is_file())?;
+    let same = noted.path.canonicalize().ok() == own.canonicalize().ok();
+    (!same).then_some(noted.path)
+}
+
+/// Speaks to the AI app in place of this program until the app is done. False if this one has to do it.
+pub fn hand_over(arguments: &[OsString]) -> bool {
+    let program = own().ok().and_then(|own| newer(settings::noted_program(), &own));
+    // input and output go straight to the other one
+    let started = program.and_then(|program| Command::new(program).arg("--mcp").args(arguments).spawn().ok());
+    started.is_some_and(|mut program| program.wait().is_ok())
+}
+
 fn own() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("Could not find Heartwood itself: {e}"))
 }
 
-/// The setup for other programs that speak the Model Context Protocol, in the form that most of them take
-pub fn setup(documents: &Path) -> Result<String, String> {
-    let args = json!(["--mcp", format!("--documents={}", documents.display())]);
-    let setup = json!({"mcpServers": {"heartwood-research": {"command": own()?, "args": args}}});
-    Ok(serde_json::to_string_pretty(&setup).expect("it is plain data"))
+/// How a program wants to be told about this one
+#[derive(Clone, Copy)]
+pub enum Setup {
+    /// What most take
+    Json,
+    /// A command for the terminal
+    ClaudeCode,
+    /// TOML, which ChatGPT for the desktop reads too
+    Codex,
+}
+
+/// The setup for other programs that speak the Model Context Protocol
+pub fn setup(form: Setup, whose: &For) -> Result<String, String> {
+    let (name, args) = match whose {
+        For::Heartwood => ("heartwood", vec!["--mcp".to_string()]),
+        For::Elsewhere(folder) => {
+            let folder = folder.as_deref().map(text).unwrap_or_default();
+            ("heartwood-research", vec!["--mcp".into(), format!("--documents={folder}")])
+        }
+    };
+    let own = text(&own()?);
+    // both forms of a text in quotes are the same in JSON and in TOML
+    Ok(match form {
+        Setup::Json => {
+            let setup = json!({"mcpServers": {name: {"command": own, "args": args}}});
+            serde_json::to_string_pretty(&setup).expect("it is plain data")
+        }
+        Setup::ClaudeCode => {
+            let args: Vec<String> = [own].iter().chain(&args).map(|arg| quoted(arg)).collect();
+            format!("claude mcp add --scope user {name} -- {}", args.join(" "))
+        }
+        Setup::Codex => format!("[mcp_servers.{name}]\ncommand = {}\nargs = {}\n", json!(own), json!(args)),
+    })
+}
+
+fn text(path: &Path) -> String {
+    path.display().to_string()
+}
+
+/// For a terminal: in PowerShell and in the shells of macOS and Linux, nothing in single quotes has a meaning
+fn quoted(text: &str) -> String {
+    let quote = if cfg!(windows) { "''" } else { r"'\''" };
+    format!("'{}'", text.replace('\'', quote))
 }
 
 /// Writes the extension with the program that is running
@@ -136,18 +178,35 @@ fn holds_the_program() {
     let file = dir.path().join("a.mcpb");
     let own = dir.path().join("own");
     std::fs::write(&own, "program").unwrap();
-    pack(&own, &file, &For::Heartwood(Some("/a tree".into()))).unwrap();
+    pack(&own, &file, &For::Heartwood).unwrap();
     let mut zip = zip::ZipArchive::new(File::open(file).unwrap()).unwrap();
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
-    assert_eq!(manifest["user_config"]["tree"]["default"], "/a tree");
+    assert!(manifest["user_config"]["tree"].is_null(), "it follows the window");
     let program = manifest["server"]["entry_point"].as_str().unwrap();
     assert_eq!(std::io::read_to_string(zip.by_name(program).unwrap()).unwrap(), "program");
 }
 
 #[test]
+fn lets_the_newest_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let [own, other] = ["own", "other"].map(|name| dir.path().join(name));
+    std::fs::write(&own, "").unwrap();
+    let noted = |path: &Path, built: u64| Some(Program { path: path.into(), built });
+    let now = settings::built();
+    assert!(newer(noted(&other, now), &own).is_none(), "it is gone");
+    std::fs::write(&other, "").unwrap();
+    assert_eq!(newer(noted(&other, now), &own), Some(other.clone()));
+    assert!(newer(noted(&other, now - 1), &own).is_none(), "it is older");
+    assert!(newer(noted(&own, now), &own).is_none() && newer(None, &own).is_none());
+}
+
+#[test]
 fn needs_no_tree() {
-    let manifest = manifest("heartwood", &For::Elsewhere);
-    assert!(manifest["user_config"]["tree"].is_null());
+    let manifest = manifest("heartwood", &For::Elsewhere(None));
     assert_eq!(manifest["server"]["mcp_config"]["args"][1], "--documents=${user_config.documents}");
-    assert!(setup(Path::new("/scans")).unwrap().contains("--documents=/scans"));
+    let elsewhere = For::Elsewhere(Some("/scans".into()));
+    assert!(setup(Setup::Json, &elsewhere).unwrap().contains("--documents=/scans"));
+    let elsewhere = For::Elsewhere(Some("/Ann's scans".into()));
+    assert!(setup(Setup::Codex, &elsewhere).unwrap().ends_with("args = [\"--mcp\",\"--documents=/Ann's scans\"]\n"));
+    assert!(setup(Setup::ClaudeCode, &For::Heartwood).unwrap().contains(" heartwood -- '"));
 }

@@ -1,7 +1,6 @@
-//! Pages for the agent: only from the places that the user listed under Resources, slowly, and each only once.
+//! Scans and books from websites for the agent, which opens web pages with its own tools: slowly, and each only once.
 //! What was fetched stays in the computer's local data until the user clears it.
 
-use crate::browser;
 use crate::convert;
 use crate::pdf;
 use crate::project::{Resource, ending, fold};
@@ -32,7 +31,7 @@ pub const LARGEST_SIDE: f32 = 8000.0;
 const DJVU: &[u8] = b"AT&TFORM";
 /// How a TIFF file begins, in each order of bytes. Archives put many pages into one.
 const TIFF: [&[u8]; 2] = [b"II*\0", b"MM\0*"];
-/// Characters of a text and pixels of a picture that Claude gets at once
+/// Characters of a text and pixels of a picture that the AI gets at once
 const PART: usize = 30_000;
 const VIEW: u32 = 1568;
 /// Handwriting is read at least this much larger than the whole page is shown
@@ -41,6 +40,9 @@ const LEAST_ZOOM: f32 = 3.0;
 const FINDS: usize = 40;
 /// How many slices of a picture are shown at once
 const SLICES: usize = 6;
+
+/// What the programs are called that open pages when someone asks an AI, in the robots.txt of sites
+const AIS: [&str; 5] = ["claude", "anthropic", "chatgpt-user", "perplexity-user", "mistralai-user"];
 
 /// Sites whose terms forbid programs to fetch pages. The user can download from them and attach the file.
 const BY_HAND: [&str; 5] = ["familysearch.org", "ancestry.com", "myheritage.com", "geni.com", "findagrave.com"];
@@ -58,7 +60,7 @@ pub struct Page {
     pub body: PathBuf,
 }
 
-/// What Claude is shown
+/// What the AI is shown
 #[derive(Debug)]
 pub enum Shown {
     Text(String),
@@ -84,27 +86,16 @@ pub fn by_hand(url: &str) -> bool {
     site_of(url).is_some_and(|site| BY_HAND.iter().any(|whole| within(&site, whole)))
 }
 
-/// May Claude open this address? Without a tree there is no list of resources, and every public site is open whose
-/// terms and robots.txt do not forbid it.
-fn allowed(resources: Option<&[Resource]>, url: &Url) -> Result<(), String> {
+/// May this address be opened for the AI?
+fn allowed(url: &Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         return Err("Only plain web addresses can be opened.".into());
     }
     let site = site(url).ok_or("This address has no site.")?;
-    let covers = |r: &&Resource| {
-        let own = r.url.as_deref().and_then(site_of);
-        own.is_some_and(|own| within(&site, &own))
-    };
-    let login = match resources {
-        None => false,
-        Some(resources) => resources.iter().find(covers).map(|resource| resource.login).ok_or_else(|| {
-            format!("{site} is not among the user's resources. If it is needed, propose it with suggest_resource.")
-        })?,
-    };
-    if login || by_hand(url.as_str()) {
+    if by_hand(url.as_str()) {
         return Err(format!(
-            "{site} can only be used by the user, who signs in there or has agreed to its terms. Say exactly what to \
-             look for, and ask the user to download it and attach the files or their folder."
+            "{site} forbids programs, also in the user's browser. Say exactly what to look for, and ask the user to \
+             download it and attach the files or their folder."
         ));
     }
     Ok(())
@@ -115,24 +106,26 @@ pub fn signs_in(resource: &Resource) -> bool {
     resource.login && resource.url.as_deref().is_some_and(|url| !by_hand(url))
 }
 
-/// Is this a page for the user's own browser? Then the site must not turn Claude away.
-pub fn for_browser(tree: &Path, resources: &[Resource], url: &str) -> Result<bool, String> {
-    let url = address(url)?;
-    let open: Vec<Resource> = resources.iter().filter(|r| signs_in(r)).cloned().collect();
-    let open: Vec<Resource> = open.into_iter().map(|r| Resource { login: false, ..r }).collect();
-    if allowed(Some(resources), &url).is_ok() || allowed(Some(&open), &url).is_err() {
-        return Ok(false);
-    }
-    public(&url)?;
-    let dir = site_dir(tree, &url)?;
-    fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
-    if !robots(&dir, &url).allows(&url) {
-        return Err(format!("{url} asks programs not to open this page, so not in the user's browser either."));
-    }
-    Ok(true)
+/// Which of the resources forbid programs or AI, by their terms or their robots.txt
+pub fn closed(tree: &Path, resources: &[Resource]) -> Vec<bool> {
+    let forbids = |r: &Resource| {
+        let Some(url) = r.url.as_deref().and_then(|url| address(url).ok()) else { return false };
+        let open = || {
+            public(&url)?;
+            let dir = site_dir(tree, &url)?;
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            Ok::<_, String>(robots(&dir, &url).allows(&url))
+        };
+        by_hand(url.as_str()) || open() == Ok(false)
+    };
+    // each is asked once a day, and a slow one should not hold up the others
+    std::thread::scope(|scope| {
+        let asked: Vec<_> = resources.iter().map(|r| scope.spawn(move || forbids(r))).collect();
+        asked.into_iter().map(|asked| asked.join().unwrap_or(false)).collect()
+    })
 }
 
-/// Trees can come from other people, and must not lead Claude into the user's own network
+/// Trees can come from other people, and must not lead the AI into the user's own network
 fn public(url: &Url) -> Result<(), String> {
     let own = |ip: IpAddr| match ip.to_canonical() {
         IpAddr::V4(ip) => {
@@ -160,7 +153,7 @@ pub fn pages_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(local_dir(tree)?.join("pages"))
 }
 
-/// Files that the user gave to Claude to read
+/// Files that the user gave to the AI to read
 pub fn documents_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(local_dir(tree)?.join("documents"))
 }
@@ -217,21 +210,23 @@ fn request(url: &Url) -> Result<Answer, String> {
 }
 
 /// Opens a page, or takes it from what was fetched before
-pub fn open(tree: &Path, resources: Option<&[Resource]>, url: &str, again: bool) -> Result<Page, String> {
+pub fn open(tree: &Path, url: &str, again: bool) -> Result<Page, String> {
     let first = address(url)?;
-    allowed(resources, &first)?;
+    allowed(&first)?;
     if !again && let Some(page) = kept(tree, url) {
         return Ok(page);
     }
     let mut at = first.clone();
     for _ in 0..6 {
-        allowed(resources, &at)?;
+        allowed(&at)?;
         public(&at)?;
         let dir = site_dir(tree, &at)?;
         fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
         let robots = robots(&dir, &at);
         if !robots.allows(&at) {
-            return Err(format!("{at} asks programs not to open this page. The user can look at it in a browser."));
+            return Err(format!(
+                "{at} asks programs not to open this, so not in the user's browser either. The user can look at it."
+            ));
         }
         wait(&dir, robots.pause);
         let answer = request(&at)?;
@@ -242,14 +237,6 @@ pub fn open(tree: &Path, resources: Option<&[Resource]>, url: &str, again: bool)
         }
         if !(200..=299).contains(&answer.status) {
             return Err(format!("{at} answered with the error {}.", answer.status));
-        }
-        let mut answer = answer;
-        if needs_scripts(&answer.kind, &decode(&answer.body, answer.charset.as_deref()))
-            && let Some(browser) = browser::find()
-        {
-            let site = site(&at).unwrap_or_default();
-            answer.body = browser::page(&browser, &at, &site)?.into_bytes();
-            answer.charset = Some("utf-8".into());
         }
         // kept under the address that was asked for
         let dir = site_dir(tree, &first)?;
@@ -265,7 +252,7 @@ pub fn open(tree: &Path, resources: Option<&[Resource]>, url: &str, again: bool)
     Err(format!("{first} leads from one page to the next without an end."))
 }
 
-/// So that a site is not asked faster than it likes, also by the next question to Claude
+/// So that a site is not asked faster than it likes, also by the next question to the AI
 fn wait(dir: &Path, pause: Duration) {
     let last = dir.join("last");
     let since = fs::metadata(&last).and_then(|file| file.modified()).ok();
@@ -279,8 +266,8 @@ fn wait(dir: &Path, pause: Duration) {
 // ---------- robots.txt ----------
 
 struct Robots {
-    /// Whether a rule allows, and its pattern. First those for every program, then those for Claude: a site that
-    /// turns Claude away has to be respected, although Heartwood does the asking.
+    /// Whether a rule allows, and its pattern. First those for every program, then those for the AIs that open pages for
+    /// people: a site that turns one away has to be respected, although Heartwood does the asking.
     rules: [Vec<(bool, String)>; 2],
     pause: Duration,
 }
@@ -309,7 +296,7 @@ impl Robots {
             if key == "user-agent" {
                 // several names can share the rules below them
                 let name = value.to_lowercase();
-                let named = [name == "*" || name == "heartwood", name.contains("claude") || name.contains("anthropic")];
+                let named = [name == "*" || name == "heartwood", AIS.iter().any(|ai| name.contains(ai))];
                 ours = [0, 1].map(|i| named[i] || naming && ours[i]);
                 naming = true;
                 continue;
@@ -346,14 +333,9 @@ impl Robots {
     }
 }
 
-// ---------- what Claude is shown ----------
+// ---------- what the AI is shown ----------
 
 const HTML: [&str; 2] = ["text/html", "application/xhtml+xml"];
-
-/// Is a page nearly empty until its scripts have run?
-fn needs_scripts(kind: &str, html: &str) -> bool {
-    HTML.contains(&kind) && html.contains("<script") && convert::page(html, None).chars().count() < 200
-}
 
 /// Texts have parts and books have pages, which count from 1. With words to find, only the places that have them.
 pub fn show(page: &Page, part: usize, find: &str) -> Result<Vec<Shown>, String> {
@@ -361,19 +343,32 @@ pub fn show(page: &Page, part: usize, find: &str) -> Result<Vec<Shown>, String> 
     match page.kind.as_str() {
         kind if HTML.contains(&kind) => {
             let html = decode(&bytes, page.charset.as_deref());
-            let text = convert::page(&html, Url::parse(&page.url).ok().as_ref());
-            if needs_scripts(kind, &html) {
-                let empty = "This page shows its content only with scripts, and that did not work here. Only the user \
-                             can use it, in a browser: tell them what to look for, and to attach what they find.";
-                return Ok(vec![Shown::Text(format!("{text}\n\n{empty}"))]);
-            }
-            show_text(&text, part, find)
+            Err(scans_on(&convert::page(&html, Url::parse(&page.url).ok().as_ref())))
         }
         kind if kind.starts_with("text/") || kind == "application/json" => {
             show_text(&decode(&bytes, page.charset.as_deref()), part, find)
         }
         _ => show_file(&bytes, part, find),
     }
+}
+
+/// What is said to someone who opens a web page as a scan
+fn scans_on(page: &str) -> String {
+    static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\]\((https?://[^\s)]+)\)").unwrap());
+    let links = LINK.captures_iter(page).map(|link| link.get(1).expect("it is in the pattern").as_str());
+    let mut scans: Vec<&str> = links.filter(|url| is_scan(url)).collect();
+    scans.dedup();
+    let text = "This is a web page and not a scan. Read it with your own tool for web pages, or in the user's browser.";
+    match scans.len() {
+        0 => text.into(),
+        n => format!("{text} These {n} pictures and books are on it:\n{}", scans[..n.min(100)].join("\n")),
+    }
+}
+
+fn is_scan(url: &str) -> bool {
+    let path = Url::parse(url).map(|url| url.path().to_lowercase()).unwrap_or_default();
+    let ending = path.rsplit_once('.').map_or("", |(_, ending)| ending);
+    path.ends_with("/manifest") || ["jpg", "jpeg", "png", "webp"].contains(&ending) || BOOKS.contains(&ending)
 }
 
 /// The address of a page in a list of scans, as archives and libraries give it to their viewers (iiif.io), and how many
@@ -815,53 +810,47 @@ pub mod tests {
     }
 
     #[test]
-    fn opens_only_what_is_listed() {
+    fn opens_scans() {
         let dir = tempfile::tempdir().unwrap();
         let html = "200 OK\r\nContent-Type: text/html; charset=windows-1257\r\n".to_string();
+        let picture = "200 OK\r\nContent-Type: image/jpeg\r\n".to_string();
         let (site, asked) = website(vec![
             ("/robots.txt", "200 OK\r\n".into(), b"User-agent: *\nDisallow: /private\nCrawl-delay: 10".to_vec()),
-            ("/", html.clone(), b"<p>\xd0ilal\xeb</p>".to_vec()),
-            ("/old", "302 Found\r\nLocation: /#top\r\n".into(), vec![]),
-            ("/large", "200 OK\r\nContent-Type: image/jpeg\r\n".into(), vec![0; LARGEST_FILE as usize + 1]),
-            ("/away", "302 Found\r\nLocation: http://example.org/\r\n".into(), vec![]),
+            ("/", html, b"<p>\xd0ilal\xeb</p><a href=/12.djvu>1</a><a href=/b>2</a><img src=/1.jpg>".to_vec()),
+            ("/1.jpg", picture.clone(), jpeg(300, 300)),
+            ("/old", "302 Found\r\nLocation: /1.jpg#top\r\n".into(), vec![]),
+            ("/large", picture, vec![0; LARGEST_FILE as usize + 1]),
+            ("/away", "302 Found\r\nLocation: https://www.geni.com/\r\n".into(), vec![]),
         ]);
-        let resources = [resource(&site)];
-        let open = |path: &str| open(dir.path(), Some(&resources), &format!("{site}{path}"), false);
+        let open = |path: &str| open(dir.path(), &format!("{site}{path}"), false);
         for _ in 0..2 {
-            let page = open("/").unwrap();
-            let [Shown::Text(text)] = &show(&page, 1, "").unwrap()[..] else { panic!() };
-            assert_eq!(text, "Šilalė");
+            assert!(matches!(&show(&open("/1.jpg").unwrap(), 1, "").unwrap()[..], [_, Shown::Picture(_)]));
         }
-        assert_eq!(*asked.lock().unwrap(), ["/robots.txt", "/"], "the second time from the cache");
-        assert_eq!(fs::read(open("/old").unwrap().body).unwrap(), b"<p>\xd0ilal\xeb</p>");
-        assert!(open("/away").unwrap_err().contains("not among"));
+        assert_eq!(*asked.lock().unwrap(), ["/robots.txt", "/1.jpg"], "the second time from the cache");
+        let Err(told) = show(&open("/").unwrap(), 1, "") else { panic!() };
+        assert!(
+            told.ends_with(&format!("These 2 pictures and books are on it:\n{site}/12.djvu\n{site}/1.jpg")),
+            "{told}"
+        );
+        assert_eq!(fs::read(open("/old").unwrap().body).unwrap(), jpeg(300, 300));
+        assert!(open("/away").unwrap_err().contains("forbids programs"));
         assert!(open("/private/1").unwrap_err().contains("asks programs"));
         assert!(open("/none").unwrap_err().contains("404"));
         assert!(open("/large").unwrap_err().contains("larger than"));
-        assert!(
-            self::open(dir.path(), Some(&resources), "http://example.org/", false).unwrap_err().contains("not among")
-        );
 
+        let resources = ["/", "/private/2"].map(|path| resource(&format!("{site}{path}")));
+        assert_eq!(closed(dir.path(), &resources), [false, true]);
+        assert_eq!(closed(dir.path(), &[resource("https://www.geni.com")]), [true]);
         clear(&local_dir(dir.path()).unwrap()).unwrap();
         assert!(kept(dir.path(), &site).is_none());
     }
 
     #[test]
     fn which_sites() {
-        let allowed = |own: &str, url: &str| allowed(Some(&[resource(own)]), &address(url).unwrap()).is_ok();
-        assert!(allowed("https://www.example.org/a", "https://example.org/b"));
-        assert!(allowed("https://example.org", "https://scans.example.org/b"));
-        assert!(!allowed("https://example.org", "https://badexample.org/"));
-        assert!(!allowed("https://example.org", "https://example.org.evil.net/"));
-        assert!(!allowed("https://example.org", "https://a:b@example.org/"));
-        assert!(!allowed("https://example.org", "file:///etc/passwd"));
-        assert!(!allowed("https://www.familysearch.org", "https://www.familysearch.org/ark"));
-        let login = Resource { login: true, ..resource("https://example.org") };
-        assert!(self::allowed(Some(&[login]), &address("https://example.org/").unwrap()).is_err());
-        let anywhere = |url: &str| self::allowed(None, &address(url).unwrap()).is_ok();
-        assert!(
-            anywhere("https://example.org/") && !anywhere("https://www.geni.com/") && !anywhere("file:///etc/passwd")
-        );
+        let allowed = |url: &str| allowed(&address(url).unwrap()).is_ok();
+        assert!(allowed("https://example.org/b") && !allowed("https://www.geni.com/"));
+        assert!(!allowed("https://a:b@example.org/") && !allowed("file:///etc/passwd"));
+        assert!(within("scans.example.org", "example.org") && !within("badexample.org", "example.org"));
         let login = |url| Resource { login: true, ..resource(url) };
         assert!(signs_in(&login("https://example.org")) && !signs_in(&login("https://www.geni.com")));
         assert!(!signs_in(&resource("https://example.org")));

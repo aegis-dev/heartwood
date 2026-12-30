@@ -161,6 +161,29 @@ fn folders_and_files_mixed_up() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
+#[test]
+fn damaged_research() {
+    let (dir, _) = tree(&[("Ann", "")]);
+    fs::create_dir(dir.path().join("research")).unwrap();
+    let path = dir.path().join("research/Ann - research.md");
+    for content in ["---\nperson: [\n---\n", "---\nperson: \"[[Ann]]\"\n", "\0\0"] {
+        fs::write(&path, content).unwrap();
+        let project = project::open(dir.path()).unwrap();
+        assert!(project.logs.is_empty() && project.problems.len() == 1, "{content}: {:?}", project.problems);
+        // the AI's next entry goes into another file
+        crate::log::add(dir.path(), &project.logs, "Ann", &Default::default()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        fs::remove_file(dir.path().join("research/Ann 2 - research.md")).unwrap();
+    }
+    // written by hand, and about someone who is gone
+    let odd = "---\nperson: \"[[Bob]]\"\n---\n## Searched\n- Hull\n## Questions\n- Why?\n## Other\n- x\n";
+    fs::write(&path, odd).unwrap();
+    let project = project::open(dir.path()).unwrap();
+    let log = &project.logs[0];
+    assert!(project.problems.is_empty() && log.person.is_none());
+    assert_eq!((log.searched[0].place.as_str(), log.open_questions().count()), ("Hull", 1));
+}
+
 /// Unusual but valid ways to write properties: the value is replaced as a whole, or nothing is
 #[test]
 fn a_change_never_reaches_another_property() {

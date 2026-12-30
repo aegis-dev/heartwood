@@ -42,14 +42,15 @@ Words
 Where to search
 - https://www.genmetrika.eu: scanned church books by parish, lists of parishioners and nobles, inventories of estates, a
   guide to manors, and dictionaries: given names in /vardu_zodynas1.html, others in /zinynai_ir_zodynai.html. Many
-  books are DjVu files of a hundred megabytes and more, so the first page takes a while.
+  books are DjVu files of a hundred megabytes and more, so the first page takes `open_scan` a while.
 - https://www.metrikai.lt: index of church records by surname and parish, the quickest way to a year. It forbids AI,
   so give the user the finished address: https://metrikai.lt/?F6=Simno+RKB&title=Petrauskas (parish in the
   genitive with RKB, then the surname).
 - https://eais.archyvai.lt: the State Archives, where scans of church books are since 2022. Search with the parish in the
   genitive and the kind of book: gimimo (births), santuokos (marriages), mirties (deaths), as in
   https://eais.archyvai.lt/repo-ext/search?query=Šilalės bažnyčios gimimo metrikų knyga&pageSize=20&pageIndex=0. Only the
-  first results matter. "Pasiekiamas internete" means that there are scans, and the page of the record leads to them.
+  first results matter. "Pasiekiamas internete" means that there are scans, and the page of the record leads to them. The site
+  works only in a browser, not by fetching.
   https://www.epaveldas.lt has the same books and old newspapers, but is slow, so leave it to the user if it does not
   load. A file is cited as fond/inventory/file, such as LVIA 1332/1/44. Birth
   records are closed for 100 years, deaths for 30.

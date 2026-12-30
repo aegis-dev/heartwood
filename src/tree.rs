@@ -4,8 +4,9 @@ use crate::app::App;
 use crate::dates::{short_year, year_of, year_text};
 use crate::kin::Kin;
 use crate::layout::{CARD, Layout, LinkKey, layout};
+use crate::overview::{Mark, color};
 use crate::project::Person;
-use crate::theme::tree_colors;
+use crate::theme::{mix, tree_colors};
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
@@ -111,10 +112,15 @@ pub struct Tree {
     layout: Layout,
     /// How many relatives of each person are not shown
     hidden: HashMap<usize, usize>,
+    /// Ancestors of the home person whose parents are not in the tree: here it can grow
+    ends: BTreeSet<usize>,
+    /// How far the research about each person is, in the view of that. Empty in the view of the tree.
+    pub marks: Vec<Mark>,
     /// The ancestors and descendants of the selected person
     line: BTreeSet<usize>,
     camera: Option<Camera>,
     motion: Option<Motion>,
+    room: Size<f32>,
     /// The pointer, while it drags the canvas
     drag: Option<Point<Pixels>>,
     /// The press became a drag, so letting go of it is not a click
@@ -136,7 +142,10 @@ impl Tree {
         };
         self.layout.links = layout.links.into_iter().filter_map(link).collect();
         self.layout.rows = layout.rows;
-        self.motion = None;
+        // not halfway to where it was going
+        if let Some(motion) = self.motion.take().filter(|motion| !motion.free_camera) {
+            self.camera = Some(motion.to_camera);
+        }
         self.next = Some(Go::Refresh);
     }
 
@@ -153,6 +162,8 @@ impl Tree {
         self.layout = layout(&shown, visible.iter().copied(), self.home);
         self.hidden = visible.iter().map(|p| (*p, self.kin.hidden(*p, &visible, &main))).collect();
         self.line = self.kin.line(self.selected());
+        self.ends = self.kin.ancestors(self.home);
+        self.ends.retain(|p| self.kin.parents(*p).is_empty());
         if visible.is_subset(&self.line) {
             self.line.clear(); // nothing to set it apart from
         }
@@ -219,7 +230,7 @@ impl Tree {
     }
 
     fn fit(&self, size: Size<f32>) -> Camera {
-        let labels = if size.width > 700.0 { 90.0 } else { 0.0 }; // keep the birth years clear of the cards
+        let labels = if size.width > 500.0 { 90.0 } else { 0.0 }; // keep the birth years clear of the cards
         let tree = self.layout.size;
         let scale = ((size.width - labels) / tree.width).min(size.height / tree.height).clamp(MIN_SCALE, 1.0);
         Camera { offset: (point(size.width + labels, size.height) - Point::from(tree) * scale) / 2.0, scale }
@@ -326,6 +337,15 @@ impl Tree {
         cx: &mut Context<App>,
     ) -> impl IntoElement + use<> {
         let now = cx.background_executor().now();
+        // the overview stays one when the window becomes narrow to make room for another program
+        if self.next == Some(Go::Refresh) {
+            window.request_animation_frame(); // first the files that changed, then the new size
+        } else {
+            if self.room != size && !self.marks.is_empty() && self.next.is_none() {
+                self.next = Some(Go::Fit);
+            }
+            self.room = size;
+        }
         if let Some(go) = self.next.take() {
             self.go(go, people, size, now);
         }
@@ -468,14 +488,24 @@ impl Tree {
     ) -> AnyElement {
         let theme = cx.theme();
         let colors = tree_colors(cx);
-        let selected = i == self.selected();
+        let mark = self.marks.get(i);
+        // in the research the colour of a card says how far it is, so only its frame shows who is selected
+        let selected = i == self.selected() && mark.is_none();
         let fill = match person.sex.as_deref() {
+            _ if mark.is_some() => {
+                let stage = mark.map(|mark| mark.stage).unwrap_or_default();
+                // from far away there is nothing but the colour
+                mix(theme.background, color(stage, cx), if scale < 0.4 { 0.6 } else { 0.16 }).into()
+            }
             _ if selected => theme.primary,
             Some("M") => colors.male.into(),
             Some("F") => colors.female.into(),
             _ => theme.muted,
         };
-        let marked = selected || self.line.contains(&i);
+        let marked = match mark {
+            Some(_) => self.inspecting == Some(i),
+            None => selected || self.line.contains(&i),
+        };
         let (ink, muted) = if selected {
             (theme.primary_foreground, theme.primary_foreground)
         } else {
@@ -539,6 +569,10 @@ impl Tree {
             .child(card)
             .children(verified)
             .children((there && scale >= 0.2).then(|| self.more(i, scale, cx)).flatten())
+            .children(mark.filter(|_| there && scale >= 0.4).map(|mark| stage(mark, scale, cx)))
+            .children(
+                (there && mark.is_some() && scale >= 0.4 && self.ends.contains(&i)).then(|| self.end(i, scale, cx)),
+            )
             .into_any_element()
     }
 
@@ -583,9 +617,54 @@ impl Tree {
         Some(badge)
     }
 
+    /// Over an ancestor whose parents are not known
+    fn end(&self, i: usize, scale: f32, cx: &Context<App>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let line = div().w(px(1.0)).h(px(11.0 * scale)).bg(theme.muted_foreground.opacity(0.6));
+        let label = div()
+            .id(("end", i))
+            .px(px(10.0 * scale))
+            .line_height(px(22.0 * scale))
+            .rounded(px(7.0 * scale))
+            .border_1()
+            .border_dashed()
+            .border_color(theme.muted_foreground.opacity(0.7))
+            .bg(theme.background)
+            .text_color(theme.muted_foreground)
+            .text_size(px(font_size(12.5, scale)))
+            .cursor_pointer()
+            .hover(|style| style.border_color(theme.primary))
+            .child("Parents not found yet")
+            .on_click(cx.listener(move |app, _, window, cx| app.click_person(i, window, cx)));
+        let column = div().absolute().left_0().w_full().top(px(-35.0 * scale)).v_flex().items_center();
+        column.child(label).child(line)
+    }
+
     pub fn kin(&self) -> &Kin {
         &self.kin
     }
+}
+
+/// On the lower edge of a card
+fn stage(mark: &Mark, scale: f32, cx: &Context<App>) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let (text, ink) = match mark.busy {
+        true => ("AI is working".to_string(), theme.primary),
+        false => (mark.caption.clone(), color(mark.stage, cx)),
+    };
+    let label = div()
+        .max_w_full()
+        .truncate()
+        .px(px(8.0 * scale))
+        .line_height(px(17.0 * scale))
+        .rounded_full()
+        .border_1()
+        .border_color(ink)
+        .bg(if mark.busy { ink } else { theme.background })
+        .text_color(if mark.busy { theme.primary_foreground } else { theme.foreground })
+        .text_size(px(font_size(12.0, scale)))
+        .child(text);
+    div().absolute().left_0().w_full().bottom(px(-13.0 * scale)).flex().justify_center().child(label)
 }
 
 impl Motion {

@@ -1,4 +1,4 @@
-//! Files and folders that the user gives to Claude to read. They are copied only when the message is sent.
+//! Files and folders that the user gives to the AI to read.
 
 use crate::import;
 use crate::project::{self, IMAGE_TYPES, ending};
@@ -22,17 +22,17 @@ pub struct Attachment {
 }
 
 impl Attachment {
-    /// A file, or everything in a folder that Claude can read
+    /// A file, or everything in a folder that the AI can read
     pub fn new(path: &Path) -> Result<Self, String> {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let kinds = format!("{}, {}, {} and zip files", BOOKS.join(", "), IMAGE_TYPES.join(", "), TEXTS.join(", "));
         let mut attachment = Attachment { label: name.clone(), ..Default::default() };
         if !path.is_dir() {
             if !readable(path) && ending(path) != "zip" {
-                return Err(format!("Claude can't read {name}. It reads {kinds}."));
+                return Err(format!("The AI can't read {name}. It reads {kinds}."));
             }
             if ending(path) == "zip" && entries(&mut archive(path)?).is_empty() {
-                return Err(format!("There is nothing in {name} that Claude can read. It reads {kinds}."));
+                return Err(format!("There is nothing in {name} that the AI can read. It reads {kinds}."));
             }
             attachment.files.push((path.to_path_buf(), stem(path)));
             return Ok(attachment);
@@ -40,7 +40,7 @@ impl Attachment {
         let mut others = 0;
         attachment.walk(path, &name, &mut others)?;
         attachment.label = match (attachment.files.len(), others) {
-            (0, _) => return Err(format!("There is nothing in {name} that Claude can read. It reads {kinds}.")),
+            (0, _) => return Err(format!("There is nothing in {name} that the AI can read. It reads {kinds}.")),
             (1, 0) => format!("{name} (1 file)"),
             (count, 0) => format!("{name} ({count} files)"),
             (count, _) => format!("{name} ({count} files, {others} left out)"),
@@ -69,7 +69,7 @@ impl Attachment {
         Ok(())
     }
 
-    /// Copies the files to where Claude can read them, and says what they are called there
+    /// Copies the files to where the AI can read them, and says what they are called there
     pub fn copy(&self, tree: &Path) -> Result<Vec<String>, String> {
         let folder = web::documents_dir(tree)?;
         let mut names = Vec::new();
@@ -111,7 +111,7 @@ fn archive(path: &Path) -> Result<ZipArchive<File>, String> {
     ZipArchive::new(import::open(path)?).map_err(|e| format!("Could not open {}: {e}", path.display()))
 }
 
-/// The files in an archive that Claude can read, with their places in it. Archives in it stay closed.
+/// The files in an archive that the AI can read, with their places in it. Archives in it stay closed.
 fn entries(zip: &mut ZipArchive<File>) -> Vec<(usize, PathBuf)> {
     let files = (0..zip.len()).filter_map(|i| {
         let file = zip.by_index_raw(i).ok().filter(|file| file.is_file())?;

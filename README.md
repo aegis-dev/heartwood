@@ -2,8 +2,8 @@
 
 A desktop app for family trees kept as Markdown files. Open a folder and see the tree, much as
 Obsidian opens a folder of notes. There is no database: a tree is plain text that you can put in git,
-Google Drive or any other storage, and edit with any editor. If you like, Claude searches archives for
-records and proposes what to add, and you decide.
+Google Drive or any other storage, and edit with any editor. If you like, an AI app such as Claude
+searches archives for records and proposes what to add, and you decide.
 
 ![The tree with one person open beside it](docs/window.png)
 
@@ -48,15 +48,13 @@ import. It never replaces a file. What you did not touch goes out as it came in,
 because the import keeps the records of the original file, without email addresses, in `Imported.ged` in the project. Leave
 that file there.
 
-- Names, dates, places and relations go out as they are in the tree now. Texts that you or Claude added go out as notes,
+- Names, dates, places and relations go out as they are in the tree now. Texts that you or an AI added go out as notes,
   with links to their sources.
 - An imported event whose text you rewrote or deleted, such as an occupation, goes out as it was imported, and your new
   text as a note beside it.
 - With pictures and documents, a `.ged` file comes in a folder together with them. A `.gdz` file has them inside, but few
   programs read it.
-- "Hide people who may be alive" is for sharing a tree. Each of them stays in it as "Living", without dates, notes or
-  pictures, and their full names are taken out of the texts about others. A nickname in a text can remain, so read the file
-  before you publish it.
+- Everyone is in it, living people included. Think of that before you give the file to others or publish it.
 - `resources/`, `research/` and `.trash/` stay out.
 - For a tree that was imported before Heartwood could export, put the original file into the project as `Imported.ged`.
   This works as long as you have not renamed the files of people and sources.
@@ -76,102 +74,125 @@ Click someone to open them in the panel on the right.
 - Sources, and resources where records can be searched, are in the second view on the left.
 
 Someone whose facts were checked can be marked as verified and gets a badge in the tree. That needs evidence in the
-file: a heading `## Evidence` and below it at least one link to a source. When a name, a birth or death date or a parent
-changes, the badge goes away. A proposal of Claude's says so before you accept it.
+file: a heading `## Evidence` and below it at least one link to a source. When the name, the birth date or a parent
+changes, the badge goes away. A proposal says so before you accept it.
 
-## Work with Claude
+## Research with an AI
 
-The third view, "Research", lets Claude check the tree and search for records. You need
-[Claude Code](https://code.claude.com/docs/en/setup) on the computer, signed in with your own Claude account. Heartwood
-starts it and never sees the account. Claude gets no shell and no files there, only Heartwood's tools.
+Heartwood has no AI of its own. It gives your AI app the tools to work on your tree: Claude, or any other
+app on your computer that can run MCP servers. Put the two windows side by side, tell the app "Go on with the research of my
+family tree in Heartwood", and watch.
 
-**Claude changes nothing.** It proposes changes, each with its reason and its evidence, and you accept or reject them one
-by one. An accepted one can be undone as long as nobody has edited the files since.
+![The research view, with the tree coloured by progress](docs/research.png)
 
-What it can do:
+**The AI changes nothing in the tree.** It proposes changes, each with its reason and its evidence, and you accept or reject
+them one by one. An accepted one can be undone as long as nobody has edited the files since.
 
-- "Verify and grow the tree" is the first thing to do after an import. Claude goes from person to person on its own, from
-  the first ancestors who have died, and proposes evidence and missing parents. You choose if it stops after ten people
-  or when your Claude plan runs low. It lists what only you can answer or open, and goes on from there the next time.
-- "Check the tree" looks for impossible dates, people who are in the tree twice and facts without a source.
-- "Verify a person" and "Find relatives" search for the records of one person. Click the person in the tree, then the
-  robot above the name.
-- "Read a document" reads what you attach below the chat or drop on it, files or whole folders: photos and scans, PDF,
-  DjVu and TIFF, Word, Excel and OpenDocument files, saved web pages, texts, and zip files with any of these. Claude reads
-  old handwriting letter by letter from enlarged slices of the picture.
-- You can also just ask something.
+The third view, "Research", shows how far the work is:
 
-Claude Opus does the work, because it reads old handwriting best. Long searches go to Claude Sonnet, which costs less, and
-Opus reads again each entry that was found.
+- The tree has a colour for each person: not researched yet, searched, partly proven, verified, or waiting for you. Three
+  things make someone verified: evidence for the name, the birth and the parents, and that you accept it. One good record is
+  enough for all three. The AI then proposes the badge, or you click "Mark as verified". "Parents not
+  found yet" marks where the tree can grow.
+- "Needs you" has the questions that only you can answer, the proposals, and where the last session ended.
+- "Activity" lists each request of the AI as it happens, with what it asked and what Heartwood answered.
+- Click someone to see what is proven about them, where the AI looked, what it did not find, and what comes next.
+- "Searched" has the places that were searched, and those that were not yet.
+
+The AI works on its own: it searches, writes down what it did and proposes, without asking you first. The first time, the
+Claude app asks whether it may use each tool. Choose "Always allow", because they change no person in your tree.
+
+The next conversation starts where the last one ended, also in another app, because the progress is in the tree
+and not in the chat.
+
+What you can ask for:
+
+- "Go on with the research": from person to person, beginning with whom you answered about. It adds evidence and looks for
+  missing parents.
+- "Check my tree for mistakes": impossible dates, people who are in it twice, facts without a source.
+- "Verify Jonas Petraitis" or "Find relatives of Jonas Petraitis". The robot above a name in the tree opens that person in
+  the research, with these words to copy.
+- "Read what I attached": drop files or folders on the view Research. It takes photos and scans, PDF, DjVu and TIFF, Word,
+  Excel and OpenDocument files, saved web pages, texts, and zip files with any of these.
 
 Living people:
 
-- What Claude reads is sent to Anthropic. People who may be alive are hidden: no death, and born less than 110 years ago
-  or at an unknown time. Claude sees neither their names nor their files. The dates of relatives count too: the husband
-  of someone who died in 1910 is not alive. Nicknames in the notes of others are not recognised.
-- Below the chat you see how many are hidden. Click there to see who and why, to say that someone has died, or to show
-  them to Claude.
+- An AI that you connect sees everyone in the tree, living people included, and may look up personal information about them
+  during the research. What it reads is sent to the company that runs it. Heartwood says so once, when you first open the
+  view Research or "Integrations". If you do not want that, do not connect one.
+- It begins with those born more than a hundred years ago, because later records are mostly closed.
 
 Websites:
 
-- Claude opens only the websites that you list as resources: indexes of births and marriages, death records, photos of
-  graves. It asks for some if there are none, and can propose more.
-- It keeps to a site's `robots.txt` and waits between pages. A page that works only with scripts is opened in the Edge or
-  Chrome of the computer, without a window and without your sign-ins.
-- Sites that forbid AI, such as metrikai.lt, stay closed. Sites whose terms forbid programs, such as FamilySearch, are for
-  you to open: download the page and attach it.
-- For a resource that needs your account, Claude can use your own browser, where you are signed in, through Anthropic's
-  extension [Claude in Chrome](https://claude.ai/chrome). It works in tabs that you can watch, and is told to stay on that
-  site and only read. Preferences, "Claude", switches this on and off.
+- Your AI app opens websites itself: first with its own tool for fetching pages, and if that fails in your browser, as Claude
+  can with [Claude in Chrome](https://claude.ai/chrome), which works in Edge too. Without such a tool it tells you what to look
+  for, and you attach the page.
+- It begins with the resources that you list: indexes of births and marriages, death records, photos of graves. It may
+  search elsewhere too, and proposes good places for your list.
+- Heartwood opens only scans and books by their address, in formats that other tools often can't read, such as DjVu and the
+  viewers of archives. It keeps a copy, waits between requests and respects the site's `robots.txt`.
+- Sites that forbid programs or AI, such as metrikai.lt, FamilySearch and Geni, are for you to open. The AI is told to leave
+  them alone in your browser too.
+- A resource that needs your account works only in your browser, where you are signed in. The AI is told only to search and
+  read there.
+- What it does on websites is not in the list of requests. It writes down where it searched, under "Searched".
 
 What is kept:
 
-- The chat, the proposals and what Claude looked at stay on the computer, in `heartwood/trees` in the local application
-  data (`%LOCALAPPDATA%` on Windows). Preferences, "Storage", shows how much was fetched and clears it.
-- A scan that proves an accepted fact is copied into the tree, and of a book only the page. Claude's research notes go to
-  `research/` in the tree.
+- Proposals, the list of requests and the scans that were fetched stay on the computer, in `heartwood/trees` in the local
+  application data (`%LOCALAPPDATA%` on Windows). Preferences, "Storage", shows how much was fetched and clears it.
+- The research about each person goes to `research/` in the tree. A scan that proves an accepted fact is copied into the tree,
+  and of a book only the page.
 
-The fourth view, "Usage", shows how much of your plan's limits is used and which tasks, tools, websites and pages cost the
-most. The totals come from Claude Code, and how they are divided is an estimate. Dollars are API prices, which a plan does
-not bill. Work in the Claude desktop app is not counted.
+### Connect your AI app
 
-### In the Claude desktop app
+Preferences, "Integrations", has the steps for each app and copies the setup. For the Claude desktop app:
 
-Claude can also work with your tree from its own app. It then proposes changes from there, and you decide about them in
-Heartwood.
-
-1. In Heartwood, open Preferences, "Integrations", and save the extension beside "My tree is in Heartwood" where you find
-   it again, such as on the desktop.
+1. Save the extension beside "My tree is in Heartwood" where you find it again, such as on the desktop.
 2. In the Claude app, open Settings, then Desktop app, and click "Manage" beside Extensions. In older versions: Settings,
    then Extensions.
 3. Click "Advanced settings", then "Install Extension…", and choose the file that you saved.
-4. It asks for a folder: choose the folder of your tree.
-5. Start a new chat and write: "Check my family tree for mistakes."
+4. Start a new chat and write: "Go on with the research of my family tree in Heartwood."
+
+The AI works on the tree that is open in Heartwood and says which one that is. If none is open, it asks you to open one. If
+you open another tree during a chat, it writes nothing there before it has asked you. To tie an app to one tree, put its
+folder behind `--mcp`.
+
+You install it once. The extension holds a copy of Heartwood, but starts the one that you opened last if that is not older,
+so after an update only quit the Claude app and start it again. On Windows, quit it before you replace a program that it is using.
+The view Research tells you when the app still works with an older one.
 
 If the window closes and nothing was installed, which some versions of the app on Windows do, rename the file so that it
 ends in `.zip`, extract it, and choose the extracted folder with "Install Unpacked Extension" in the same place.
 
-### For a tree that is not in Heartwood
-
-Your tree can stay where it is, in another program or on a website, and Claude still works with Heartwood's method and
-tools. No project is needed. Follow the steps above, but save the extension beside "My tree is somewhere else" and choose
-a folder for scans and exported trees. "Other apps" in the same place copies the setup for other programs that run MCP servers on the computer. For Claude Code:
+For Claude Code:
 
 ```sh
-claude mcp add heartwood-research -- path/to/heartwood --mcp --documents=path/to/folder
+claude mcp add --scope user heartwood -- path/to/heartwood --mcp
 ```
 
-- The folder is for scans, books, saved web pages and exported trees. Claude can read what is in it and nothing else on
-  the computer, and changes nothing there.
-- Export the tree as GEDCOM (`.ged` or `.gdz`) into that folder, and Claude can search it, check it for mistakes and see
-  whom to verify next. People who may be alive are hidden in it, unless you switch that off in the extension or add
-  `--living`. In other files of the folder nothing is hidden.
-- Claude tells you what to change, with the evidence, and you enter it into your tree. MyHeritage and Geni forbid AI in
-  an account, your own included, so Claude does not open them. On MyHeritage the export is under "Family tree", "Manage
+ChatGPT for the desktop, Codex and other apps run local MCP servers too and take the same command. They are not tested yet.
+ChatGPT on the web and phones can't, because they do not run programs on your computer.
+
+### For a tree that is not in Heartwood
+
+Your tree can stay where it is, in another program or on a website, and the AI still works with Heartwood's method and
+tools. No project is needed, and the view Research shows nothing of it. This is not for a tree in Heartwood: the AI can
+propose nothing here, only tell you. In the same place, take the setup beside "My tree is
+somewhere else", and choose a folder for scans and exported trees. For Claude Code:
+
+```sh
+claude mcp add --scope user heartwood-research -- path/to/heartwood --mcp --documents=path/to/folder
+```
+
+- The folder is for scans, books, saved web pages and exported trees. Heartwood's tools read what is in it and nothing else on
+  the computer, and change nothing there.
+- Export the tree as GEDCOM (`.ged` or `.gdz`) into that folder, and the AI can search it, check it for mistakes and see
+  whom to verify next.
+- The AI tells you what to change, with the evidence, and you enter it into your tree. MyHeritage and Geni forbid AI in
+  an account, your own included, so it does not open them. On MyHeritage the export is under "Family tree", "Manage
   Trees".
-- There is no list of resources, so Claude can open any public website that its `robots.txt` leaves open to programs and
-  AI. Sites whose terms forbid programs stay for you to open. Your Claude program asks you before it uses a tool, as you
-  have set it there.
+- There is no list of resources. Websites are opened as described above.
 - What was fetched, and a converted copy of an exported tree, stay on the computer. Preferences, "Storage", clears them
   under "Without a project".
 
@@ -185,7 +206,7 @@ my-family/
   media/Jonas Petraitis.jpg    pictures and documents
   About.md                     everything else that belongs to no one person
   Imported.ged                 the records of the GEDCOM file that was imported, for the export
-  research/                    what Claude looked for
+  research/                    what was searched, asked and left to do
   .trash/                      people who were removed
 ```
 
@@ -234,7 +255,7 @@ file: media/Kaunas 1902.pdf
 Page 12, entry 48. The ink is faded.
 ```
 
-A place to search. With `login: true` it needs your account, and Claude opens it only in your browser and if you allow that:
+A place to search. With `login: true` it needs your account, and an AI can use it only in your browser:
 
 ```markdown
 ---
@@ -245,6 +266,32 @@ covers: births, marriages, deaths
 
 Registers by parish and year. Choose the parish first.
 ```
+
+The research about a person, `research/Jonas Petraitis - research.md`. The AI adds lines, and so can you:
+
+```markdown
+---
+person: "[[Jonas Petraitis]]"
+updated: 2026-12-30
+by: claude-ai
+next: Look for the marriage in 1925 to 1930
+---
+
+## Searched
+
+- 2026-12-30 · [Genmetrika](<https://genmetrika.eu>) · births 1900 to 1904 · found
+
+## Questions
+
+- [ ] Is there a photo of the grave?
+- [x] Did he serve in the army? · Yes, from 1923
+
+## Notes
+
+- Another Jonas Petraitis, a miller, was born in 1899.
+```
+
+In `## Evidence` of a person, a line that begins with what it proves counts towards verification: `- born: [[Kaunas 1902]], page 12`.
 
 To cite a source, link to it from a person's text: `**Source:** [[Kaunas 1902]], page 12`. The app then shows that
 person under the source. No two files of a tree, people, sources or resources, should have the same name.

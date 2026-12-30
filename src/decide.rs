@@ -1,19 +1,17 @@
-//! What Claude proposes, beside the chat, and what the user decides about it.
+//! What an AI proposes, as a card in the view Research, and what the user decides about it.
 
 use crate::app::{App, Outcome};
 use crate::dates::readable;
-use crate::parts::{card, count, small};
+use crate::parts::{card, small};
 use crate::proposals::{self, Proposal, State};
-use crate::research::with_living;
 use crate::tree::display_name;
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt};
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use std::path::Path;
 
@@ -29,45 +27,24 @@ impl App {
         let tree = self.dir();
         // as it is now: another window may have decided
         let proposal = proposals::list(&tree).into_iter().find(|p| p.number == number);
-        let known = self.agent.proposals.iter().find(|p| p.number == number).map(|p| p.state);
+        let known = self.research.proposals.iter().find(|p| p.number == number).map(|p| p.state);
         let outcome = match proposal.filter(|p| Some(p.state) == known) {
-            Some(proposal) => decision(&tree, proposal).and_then(|()| self.reload()),
+            Some(proposal) => decision(&tree, proposal),
             None => Err("This was decided somewhere else.".into()),
         };
-        self.agent.read_proposals(&tree);
+        // also after a failure, as it can come from what another window has done
+        let outcome = self.reload().and(outcome);
         self.report(outcome, window, cx);
     }
 
-    pub fn proposal_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let proposals = &self.agent.proposals;
-        let waiting = proposals.iter().filter(|p| p.state == State::Waiting);
-        let decided = proposals.iter().rev().filter(|p| p.state != State::Waiting).take(30);
-        let title = match waiting.clone().count() {
-            0 => "Nothing to decide".into(),
-            number => count(number, "proposal", "proposals"),
-        };
-        let cards: Vec<AnyElement> = waiting.chain(decided).map(|p| self.proposal(p, cx)).collect();
-        let list = div().size_full().v_flex().gap_3().px_4().pb_6().children(cards);
-        div()
-            .w(relative(0.45))
-            .max_w(px(400.0))
-            .flex_none()
-            .h_full()
-            .v_flex()
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .child(div().px_4().py_3().font_weight(FontWeight::BOLD).child(title))
-            .child(div().flex_1().min_h_0().child(list.overflow_y_scrollbar().id("proposals")))
-    }
-
-    fn proposal(&self, p: &Proposal, cx: &mut Context<Self>) -> AnyElement {
+    pub fn proposal(&self, p: &Proposal, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, link) = (theme.muted_foreground, theme.border, theme.link);
         let number = p.number;
         let id = |name: &str| SharedString::from(format!("{name} {number}"));
         let name = |id: &String| {
             let person = self.place_of(id).map(|i| &self.people()[i]);
-            let new = self.agent.proposals.iter().find(|q| format!("#{}", q.number) == *id);
+            let new = self.research.proposals.iter().find(|q| format!("#{}", q.number) == *id);
             person.map(display_name).or(new.map(Proposal::new_name)).unwrap_or(id).to_string()
         };
         let new = p.new_name();
@@ -177,7 +154,7 @@ impl App {
             }
             _ => None,
         };
-        let reason = with_living(&p.reason, self.people()).replace("[[", "").replace("]]", "");
+        let reason = p.reason.replace("[[", "").replace("]]", "");
         card(cx)
             .p_3()
             .when(decided, |card| card.opacity(0.75))
@@ -197,11 +174,10 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::tests::Test;
-    use crate::claude::Status;
     use crate::import;
     use crate::proposals::{Evidence, Fact};
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{ScrollDelta, TestAppContext, point};
     use std::fs;
 
     #[gpui_kit::test]
@@ -227,38 +203,30 @@ mod tests {
         let mut test = Test::start(tree, cx).await;
         let app = test.app.clone();
         test.act(|window, cx| window.click("Research", cx));
-        test.act(|window, _| assert!(window.try_find("task 0").is_none(), "not signed in"));
-        test.act(|_, cx| {
-            app.update(cx, |app, cx| {
-                app.agent.status = Status::Ready;
-                cx.notify();
-            })
-        });
-        test.act(|window, _| window.find("task 0"));
         test.act(|window, cx| window.click("accept 1", cx));
+        let down = |window: &mut Window, cx: &mut gpui_kit::App| {
+            window.scroll("add-resource", ScrollDelta::Pixels(point(px(0.0), px(-5000.0))), cx)
+        };
         let verified = |test: &mut Test| {
             test.app
                 .read_with(&test.cx, |app, _| app.people().iter().any(|p| p.id == "Thomas Oakley (1921)" && p.verified))
         };
         assert!(verified(&mut test));
         test.act(|window, _| assert!(window.try_find("unverifies Thomas Oakley (1921) 2").is_none(), "keeps it"));
-        let died = Fact { key: "died".into(), old: String::new(), new: "1999".into() };
-        proposals::add(tree, &Proposal { facts: vec![died], evidence: vec![], verify: false, ..proposal }).unwrap();
-        test.act(|_, cx| {
-            app.update(cx, |app, cx| {
-                app.agent.read_proposals(tree);
-                cx.notify();
-            })
-        });
+        let born = Fact { key: "born".into(), old: "3 FEB 1921".into(), new: "4 FEB 1921".into() };
+        proposals::add(tree, &Proposal { facts: vec![born], evidence: vec![], verify: false, ..proposal }).unwrap();
+        test.act(|_, cx| app.update(cx, |app, _| app.reload())).unwrap();
         test.act(|window, _| window.find("unverifies Thomas Oakley (1921) 3"));
         assert!(fs::read_to_string(&path).unwrap().contains("born: 3 FEB 1921\n"));
         test.act(|window, cx| window.click("accept 2", cx)); // out of date by now
         test.act(|window, cx| window.click("reject 2", cx));
         test.act(|window, _| assert!(window.try_find("reject 2").is_none()));
 
+        test.act(down);
         test.act(|window, cx| window.click("proposed 1", cx));
-        test.act(|window, _| window.find("is-verified"));
-        test.act(|window, cx| window.click("Research", cx));
+        test.act(|window, _| window.find("open-in-tree"));
+        test.act(|window, cx| window.click("tab-todo", cx));
+        test.act(down);
         test.act(|window, cx| window.click("undo 1", cx));
         assert!(!verified(&mut test));
         assert_eq!(fs::read_to_string(&path).unwrap(), before);

@@ -32,24 +32,8 @@ fn date_of(days: i64) -> (i64, i64, i64) {
     (year + era * 400 + january, month + 3 - 12 * january, day - (153 * month + 2) / 5 + 1)
 }
 
-/// The seconds since 1970 of a time such as "2026-12-27T16:20:00.5+00:00", which has to be in UTC
-pub fn seconds_of(time: &str) -> Option<u64> {
-    let (date, clock) = time.trim_end_matches("+00:00").trim_end_matches('Z').split_once('T')?;
-    let numbers = |text: &str, by: char| text.split(by).map(|n| n.parse().ok()).collect::<Option<Vec<i64>>>();
-    let (date, clock) = (numbers(date, '-')?, numbers(clock.split('.').next()?, ':')?);
-    let ([year, month, day], [hours, minutes, seconds]) = (date[..].try_into().ok()?, clock[..].try_into().ok()?);
-    // the other way round there is no formula to repeat: the day is near this guess
-    let guess = (year - 1970) * 365 + (year - 1969) / 4 + (month - 1) * 30;
-    let days = (guess - 5..guess + 45).find(|days| date_of(*days) == (year, month, day))?;
-    u64::try_from(days * 86400 + hours * 3600 + minutes * 60 + seconds).ok()
-}
-
 #[test]
 fn days_are_dates() {
-    assert_eq!(seconds_of("1970-01-02T00:00:01Z"), Some(86401));
-    assert_eq!(seconds_of("2026-12-27T01:00:00.123456+00:00"), Some(20814 * 86400 + 3600));
-    assert_eq!(seconds_of("2028-12-31T00:00:00Z"), Some(21549 * 86400));
-    assert_eq!(seconds_of("2026-12-27T01:00:00+02:00"), None);
     assert_eq!(date_of(0), (1970, 1, 1));
     assert_eq!(date_of(11016), (2000, 2, 29));
     assert_eq!(date_of(20814), (2026, 12, 27));

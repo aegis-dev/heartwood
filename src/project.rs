@@ -3,6 +3,7 @@
 //! The front matter holds what the app needs, the text below is free. An id is a file name without
 //! ".md", and that is what [[links]] refer to.
 
+use crate::log::{self, Log};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -17,6 +18,8 @@ use yaml_rust2::{Yaml, YamlLoader};
 pub const PEOPLE: &str = "people";
 pub const SOURCES: &str = "sources";
 pub const RESOURCES: &str = "resources";
+/// What an AI looked for, and notes about it
+pub const RESEARCH: &str = "research";
 pub const ABOUT: &str = "About.md";
 const TRASH: &str = ".trash";
 pub const IMAGE_TYPES: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
@@ -29,6 +32,7 @@ pub struct Project {
     pub people: Vec<Person>,
     pub sources: Vec<Source>,
     pub resources: Vec<Resource>,
+    pub logs: Vec<Log>,
     /// Files that need attention, for people to read
     pub problems: Vec<String>,
 }
@@ -47,6 +51,8 @@ pub struct Person {
     pub deceased: bool,
     /// Checked by someone, with evidence in the file
     pub verified: bool,
+    /// Which of `PROVEN` have evidence with a source in the file
+    pub proven: [bool; 3],
     pub photo: Option<String>,
     /// Places in `Project::people`
     pub parents: Vec<usize>,
@@ -121,6 +127,10 @@ impl Document {
 
 /// Every file of a folder, in the order of `Project::people`. An error if one of them can't be read.
 pub fn documents(dir: &Path, folder: &str) -> Result<Vec<Document>, String> {
+    markdown_files(&dir.join(folder)).iter().map(|path| document(path)).collect()
+}
+
+pub fn document(path: &Path) -> Result<Document, String> {
     fn text(value: &Yaml) -> String {
         match value {
             Yaml::Array(items) => items.iter().map(text).collect::<Vec<_>>().join(", "),
@@ -130,17 +140,14 @@ pub fn documents(dir: &Path, folder: &str) -> Result<Vec<Document>, String> {
             _ => text_of(value).unwrap_or_default(),
         }
     }
-    let load = |path: PathBuf| {
-        let file = normalise(&read(&path)?);
-        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let yaml = properties(&file).map_err(|e| format!("{id}.md: {e}"))?;
-        let properties = yaml.into_hash().unwrap_or_default().iter().map(|(k, v)| (text(k), text(v))).collect();
-        Ok(Document { id, properties, body: split(&file).1.to_string() })
-    };
-    markdown_files(&dir.join(folder)).into_iter().map(load).collect()
+    let id = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let file = normalise(&fs::read_to_string(path).map_err(|e| format!("{id}.md: {e}"))?);
+    let yaml = properties(&file).map_err(|e| format!("{id}.md: {e}"))?;
+    let properties = yaml.into_hash().unwrap_or_default().iter().map(|(k, v)| (text(k), text(v))).collect();
+    Ok(Document { id, properties, body: split(&file).1.to_string() })
 }
 
-fn markdown_files(dir: &Path) -> Vec<PathBuf> {
+pub fn markdown_files(dir: &Path) -> Vec<PathBuf> {
     let entries = fs::read_dir(dir).into_iter().flatten().flatten();
     let mut files: Vec<PathBuf> = entries
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
@@ -227,6 +234,12 @@ pub fn open(dir: &Path) -> Result<Project, String> {
     for (i, (id, _, text)) in person_files.iter().enumerate() {
         let person = &mut people[i];
         let cites = |link: String| places.contains_key(&key(&link));
+        for line in evidence(text).lines().filter(|line| linked(line).any(cites)) {
+            let about = line.trim_start_matches(['-', '*', ' ']).split(':').next().unwrap_or_default().to_lowercase();
+            for (proven, words) in person.proven.iter_mut().zip(PROVEN) {
+                *proven |= words.contains(&about.trim_end_matches('*'));
+            }
+        }
         if person.verified && !linked(evidence(text)).any(cites) {
             person.verified = false;
             problems.push(format!("{id}.md: verified, but \"{EVIDENCE}\" links to no source"));
@@ -238,10 +251,11 @@ pub fn open(dir: &Path) -> Result<Project, String> {
             }
         }
     }
+    let logs = log::read(dir, &people, &mut problems);
     sources.sort_by_cached_key(|s| key(&s.title));
     resources.sort_by_cached_key(|r| key(&r.title));
     let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy().into_owned();
-    Ok(Project { name, path: dir.to_path_buf(), people, sources, resources, problems })
+    Ok(Project { name, path: dir.to_path_buf(), people, sources, resources, logs, problems })
 }
 
 /// People whose parents lead back to themselves: who is left after taking away, again and again, everyone
@@ -296,6 +310,9 @@ fn section(text: &str, heading: &str) -> Option<Range<usize>> {
 fn evidence(text: &str) -> &str {
     section(text, EVIDENCE).map_or("", |place| &text[place])
 }
+
+/// What has to be shown before someone is verified, with the words for it at the start of a line of evidence
+const PROVEN: [&[&str]; 3] = [&["name"], &["born", "birth"], &["parents", "parent", "father", "mother"]];
 
 /// Has a text what a verified person needs, a source under the heading?
 pub fn has_evidence(text: &str, sources: &[Source]) -> bool {
@@ -678,8 +695,8 @@ pub fn write(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
         .map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
-/// What the badge vouches for, beside the parents: a change takes it away
-pub const CHECKED: [&str; 3] = ["name", "born", "died"];
+/// What the badge vouches for, beside the parents: a change takes it away. A death found later does not.
+pub const CHECKED: [&str; 2] = ["name", "born"];
 
 /// Properties with their new values, None to remove one
 pub type Changes = Vec<(&'static str, Option<String>)>;
@@ -700,6 +717,17 @@ pub fn save(path: &Path, changes: &Changes, body: Option<&str>) -> Result<(), St
         }
         let body = body.map(|b| format!("\n{}\n", normalise(b).trim()));
         Ok((front, body.unwrap_or_else(|| old_body.to_string())))
+    })?;
+    text.map_or(Ok(()), |text| write(path, &text))
+}
+
+/// Changes one line of the text below the properties
+pub fn replace_line(path: &Path, old: &str, new: &str) -> Result<(), String> {
+    let text = edited(path, &[], |front, body| {
+        let mut lines: Vec<&str> = body.split('\n').collect();
+        let line = lines.iter_mut().find(|line| line.trim_end() == old).ok_or("This was changed in the file since.")?;
+        *line = new;
+        Ok((front.to_string(), lines.join("\n")))
     })?;
     text.map_or(Ok(()), |text| write(path, &text))
 }

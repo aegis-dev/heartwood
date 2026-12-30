@@ -261,7 +261,8 @@ impl App {
         let outcome = self.save(window, cx);
         if outcome.is_ok() {
             let unverified = was_verified && kept && self.inspected().is_some_and(|p| !p.verified);
-            let text = if unverified { "Saved. No longer verified, as a name or date changed." } else { "Saved" };
+            let text =
+                if unverified { "Saved. No longer verified, as the name or the birth changed." } else { "Saved" };
             window.push_notification(Notification::success(text), cx);
         }
         self.report(outcome, window, cx);

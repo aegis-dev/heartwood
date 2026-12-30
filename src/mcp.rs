@@ -1,26 +1,28 @@
-//! What the agent can do, as a server for the Model Context Protocol: Claude starts this program with
-//! `--mcp folder` and they exchange lines of JSON. It reads the tree and proposes changes, and writes no file of it.
+//! What the agent can do, as a server for the Model Context Protocol: the user's AI app starts this program with
+//! `--mcp folder` and they exchange lines of JSON. It reads the tree, proposes changes and keeps notes in research/. It
+//! writes no other file of the tree.
 
+use crate::log::{self, Entry, RESULTS, Search};
 use crate::proposals::{self, Evidence, FACTS, Fact, NewResource, Proposal, State};
 use crate::research::{Reader, hash};
 use crate::skills::{self, About};
 use crate::web::{self, Shown, Zoom};
-use crate::{attach, gedcom::clean, import, project, settings};
+use crate::{activity, attach, gedcom::clean, import, project, settings};
 use base64::Engine;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 pub struct Server {
-    tree: PathBuf,
-    /// May living people be named?
-    living: bool,
-    /// Whether Claude has to be told here how to work. Heartwood itself tells it with each task.
-    guide: bool,
-    /// May Claude use the user's browser?
-    browser: bool,
+    /// The one that the last request was about, or empty before the first
+    tree: RefCell<PathBuf>,
+    /// Does it work on the tree that is open in Heartwood, whichever that is?
+    follows: bool,
+    /// What the AI app calls itself
+    client: RefCell<String>,
     /// For a tree that is not in Heartwood. `tree` is an empty folder then.
     elsewhere: Option<Elsewhere>,
 }
@@ -30,34 +32,79 @@ struct Elsewhere {
     documents: Option<PathBuf>,
 }
 
-/// Answers until Claude closes the connection
-pub fn serve(tree: PathBuf, living: bool, guide: bool, browser: bool) {
-    Server { tree, living, guide, browser, elsewhere: None }.run();
+/// Answers until the app closes the connection. Without a tree it is about the one that is open in Heartwood.
+pub fn serve(tree: Option<PathBuf>) {
+    let follows = tree.is_none();
+    let tree = RefCell::new(tree.unwrap_or_default());
+    Server { tree, follows, client: Default::default(), elsewhere: None }.run();
+}
+
+/// Which tree the next request is about. `used` was the last one, `open` is the one in Heartwood, `window` says if the
+/// user sees it, and `begins` if the request tells the AI which tree it is.
+fn choose(used: &Path, open: Option<PathBuf>, window: bool, begins: bool) -> Result<PathBuf, String> {
+    let name = |tree: &Path| tree.file_name().unwrap_or(tree.as_os_str()).to_string_lossy().into_owned();
+    let Some(open) = open.filter(|tree| tree.is_dir()) else {
+        return Err(
+            "No tree is open in Heartwood. Ask the user to start Heartwood and to open their tree there, or to make \
+                    a new one. Then try again."
+                .into(),
+        );
+    };
+    if used == open {
+        return Ok(open); // also when the window was closed meanwhile
+    }
+    if !window {
+        return Err(format!(
+            "Heartwood is not running. Ask the user to start it and to open the tree they want to work on. The last one \
+             was \"{}\", which opens by itself. Then try again.",
+            name(&open)
+        ));
+    }
+    if !used.as_os_str().is_empty() && !begins {
+        return Err(format!(
+            "Nothing was done: the user has opened another tree in Heartwood, \"{}\" instead of \"{}\". If this \
+             conversation was about \"{1}\", ask the user whether to go on with \"{0}\" or to open \"{1}\" again. To work on \
+             the one that is open now, call `read_progress` first.",
+            name(&open),
+            name(used)
+        ));
+    }
+    Ok(open)
 }
 
 /// The same without a tree in Heartwood
-pub fn serve_elsewhere(documents: Option<PathBuf>, living: bool) {
+pub fn serve_elsewhere(documents: Option<PathBuf>) {
+    // the user chose the folder of their tree in the extension for trees that are kept elsewhere
+    if let Some(tree) = documents.as_ref().filter(|folder| folder.join(project::PEOPLE).is_dir()) {
+        return serve(Some(tree.clone()));
+    }
     match settings::no_tree() {
         Ok(tree) => {
             let elsewhere = Some(Elsewhere { documents });
-            Server { tree, living, guide: true, browser: false, elsewhere }.run()
+            let tree = RefCell::new(tree);
+            Server { tree, follows: false, client: Default::default(), elsewhere }.run()
         }
         Err(e) => eprintln!("{e}"),
     }
 }
 
 /// These need a tree in Heartwood
-const ONLY_IN_HEARTWOOD: [&str; 6] =
-    ["list_resources", "suggest_resource", "list_proposals", "propose", "read_notes", "write_note"];
+const ONLY_IN_HEARTWOOD: [&str; 8] = [
+    "list_resources",
+    "suggest_resource",
+    "list_proposals",
+    "propose",
+    "read_notes",
+    "write_note",
+    "read_progress",
+    "log_research",
+];
+/// These write something down, so they say for which tree: the user can open another one during a conversation
+const WRITE: [&str; 4] = ["propose", "suggest_resource", "write_note", "log_research"];
 /// These read a tree, which can also be a GEDCOM file
 const READ_TREE: [&str; 6] = ["find_people", "read_person", "check_tree", "next_people", "list_sources", "read_source"];
 /// What is said differently without a tree
-const ELSEWHERE: [(&str, &str); 3] = [
-    (
-        "open_page",
-        "Open a web page, a picture, a book (PDF, DjVu, TIFF or an IIIF manifest), a Word file or a spreadsheet on a public \
-         site that allows it. Texts come as Markdown, scans as pictures. Pages are kept, so opening one again costs nothing.",
-    ),
+const ELSEWHERE: [(&str, &str); 2] = [
     (
         "list_documents",
         "The files in the folder that the user chose for documents and exported trees. With words, only those that have \
@@ -87,24 +134,20 @@ impl Server {
     }
 }
 
-/// For a site where the user is signed in
-const BROWSER: &str = "\
-This site needs the user's sign-in, so open it in their browser with the claude-in-chrome tools.
-- Begin with `tabs_context_mcp` and `createIfEmpty`: use the empty tab it gives you, and close it at the end.
-- Stay on this site. Search, open and read only: never write to anyone, order, pay, or change anything in the account.
-- Go slowly, a page every few seconds.
-- If the browser does not answer, or nobody is signed in, do not try to sign in. Ask the user to open the browser, sign
-  in there and tell you to go on. While the user is away, make that a line with `Question:` and go on without the site.
-- As evidence give the address. Ask the user to save and attach a scan that proves something.";
-
 const START_ELSEWHERE: &str = "\
 - When the user wants to check their tree, verify someone, find relatives, read a document or get places to search, call
   `start_task` first: it says how to do it.";
 
 const START: &str = "\
-- The user works with the tree in the program Heartwood and decides about your proposals there. When they want to check
-  the tree, verify someone, find relatives, read a document or get places to search, call `start_task` first: it says
-  how to do it. If nobody in the tree is verified yet, suggest the task `tree` first. A document that is attached to the chat itself is read there and not with `open_document`.";
+- You work on the tree that is open in Heartwood. `start_task` and `read_progress` tell its name: say it to the user in your
+  first sentence, and go on without waiting for an answer. If the user seems to mean another tree, ask them to open that
+  one in Heartwood. If none is open, ask them to open one.
+- The user has the program Heartwood open beside this conversation. There they see what you do, decide about your
+  proposals and answer your questions.
+- Earlier conversations, perhaps with another AI, have worked on this tree. When the user wants to go on, or to develop or
+  verify the tree, call `start_task` with the task `tree`: it says how, and where the research stands. For anything else
+  about the tree, call `read_progress` first, and `start_task` for a task that it knows.
+- A document that is attached to the chat itself is read there and not with `open_document`.";
 
 fn start_task() -> Value {
     let names: Vec<&str> = skills::TASKS.iter().map(|(name, _, _)| *name).collect();
@@ -118,6 +161,14 @@ fn start_task() -> Value {
         }},
         "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
     })
+}
+
+/// Which tree it is, at the beginning of a conversation
+fn named(reader: &Reader) -> String {
+    let name = &reader.project.name;
+    format!(
+        "You work on the tree \"{name}\". Tell the user so, and give this name as `tree` to the tools that write.\n\n"
+    )
 }
 
 fn text<'a>(input: &'a Value, key: &str) -> &'a str {
@@ -144,7 +195,7 @@ fn tools() -> Value {
     };
     let evidence = found(
         &["fact", "source"],
-        json!({"fact": {"type": "string", "description": "The property it is about, such as born or parents"}}),
+        json!({"fact": {"type": "string", "description": "What it shows: name, born, parents, or another property. One entry for each"}}),
     );
     let findings = found(
         &["kind", "text", "source"],
@@ -156,14 +207,20 @@ fn tools() -> Value {
                 the person, their grave or house, not a page of a register"},
         }),
     );
-    let tool = |name: &str, description: &str, required: &[&str], properties: Value| {
+    let tool = |name: &str, description: &str, required: &[&str], mut properties: Value| {
+        let mut required = required.to_vec();
+        if WRITE.contains(&name) {
+            properties["tree"] = json!({"type": "string", "description": "The name of the tree that this is for, as \
+                `start_task` and `read_progress` tell it"});
+            required.push("tree");
+        }
         json!({
             "name": name,
             "description": description,
             "inputSchema": {"type": "object", "properties": properties, "required": required},
             // proposing leaves the tree as it is too
-            "annotations": {"readOnlyHint": !["propose", "suggest_resource", "write_note"].contains(&name),
-                "destructiveHint": false, "openWorldHint": name == "open_page"},
+            "annotations": {"readOnlyHint": !WRITE.contains(&name),
+                "destructiveHint": false, "openWorldHint": name == "open_scan"},
         })
     };
     let area = json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description":
@@ -189,7 +246,8 @@ fn tools() -> Value {
         ),
         tool(
             "next_people",
-            "Who to verify next: the ancestors generation by generation, then the others. Leaves out who is verified.",
+            "Who to verify next, with what was done and what is missing: the ancestors generation by generation, then the \
+            others. Leaves out who is verified.",
             &[],
             json!({"from": {"type": "string", "description": "The id of the one whose ancestors come first"}})
         ),
@@ -208,15 +266,14 @@ fn tools() -> Value {
         ),
         tool(
             "list_resources",
-            "The places where the user lets you search, with what they cover and how to use them.",
+            "The places to search that the user knows, with what they cover and how to use them.",
             &[],
             json!({})
         ),
         tool(
-            "open_page",
-            "Open a web page, a picture, a book (PDF, DjVu, TIFF or an IIIF manifest), a Word file or a spreadsheet on the \
-            site of a resource. Texts come as Markdown, scans as pictures. Pages are kept, so opening one again costs \
-            nothing.",
+            "open_scan",
+            "Open a picture of a document or a book (PDF, DjVu, TIFF or an IIIF manifest) by its address on a website. Not \
+            for web pages: open those with your own tools. Scans are kept, so opening one again costs nothing.",
             &["url"],
             json!({"url": {"type": "string"}, "part": part, "find": find,
                 "again": {"type": "boolean", "description": "Fetch it anew instead of taking the kept one"}})
@@ -238,7 +295,7 @@ fn tools() -> Value {
             "zoom",
             "Read handwriting or small print: cuts an area of a picture or a page of a book into enlarged slices that overlap.",
             &["area"],
-            json!({"url": {"type": "string", "description": "A page that open_page has shown"},
+            json!({"url": {"type": "string", "description": "A picture or book, as for open_scan"},
                 "name": {"type": "string", "description": "Or a document, as for open_document"},
                 "part": part, "area": area,
                 "times": {"type": "number", "minimum": 3, "maximum": 10, "description": "How much larger, 3 if left out"},
@@ -246,7 +303,7 @@ fn tools() -> Value {
         ),
         tool(
             "suggest_resource",
-            "Propose another place to search. The user decides if you may use it.",
+            "Propose another place to search, for this and later conversations. The user decides if it is kept.",
             &["title", "url", "reason"],
             json!({"title": {"type": "string"}, "url": {"type": "string"},
                 "covers": {"type": "string", "description": "Any of births, marriages, deaths, graves, lists, other"},
@@ -266,21 +323,53 @@ fn tools() -> Value {
                 "add_parents": ids, "add_partners": ids, "add_children": ids,
                 "evidence": evidence,
                 "findings": findings,
-                "verify": {"type": "boolean", "description": "Also give the verified badge, or keep it. Needs evidence with a source. Required if the person is verified and a name, a birth or death date or a parent changes"},
+                "verify": {"type": "boolean", "description": "Also give the verified badge, or keep it. Needs evidence with a source. Required if the person is verified and the name, the birth date or a parent changes"},
                 "confidence": {"type": "string", "enum": ["certain", "likely", "unsure"]},
                 "reason": {"type": "string", "description": "Why, in one or two sentences for the user"},
             })
         ),
         tool(
+            "read_progress",
+            "Where the research of the whole tree stands: what was done last, answers and open questions of the user, \
+            proposals, and whom to work on next. Read it at the beginning of a conversation.",
+            &[],
+            json!({})
+        ),
+        tool(
+            "log_research",
+            "Write down what you did about a person, so that the user sees it and the next conversation goes on from \
+            there. Call it whenever you finish or leave a person, and after each long search. `read_person` shows it.",
+            &["next"],
+            json!({
+                "person": {"type": "string", "description": "The id. Leave it out for what concerns the whole tree"},
+                "searched": {"type": "array", "description": "Each place that you looked at since the last entry, above all \
+                    where nothing was found", "items": {"type": "object", "required": ["where", "what", "result"], "properties": {
+                    "where": {"type": "string", "description": "The register, index or site"},
+                    "url": {"type": "string"},
+                    "what": {"type": "string", "description": "Names in all spellings that you tried, years, pages"},
+                    "result": {"type": "string", "enum": RESULTS.map(|(word, _)| word), "description": "closed: could not be opened"},
+                    "note": {"type": "string"},
+                }}},
+                "note": {"type": "string", "description": "What to know about the person that is no fact for the tree: who was \
+                    ruled out and why, doubts, ideas"},
+                "questions": {"type": "array", "items": {"type": "string"}, "description": "What only the user can answer \
+                    or open. Each complete by itself, with site, place, year and name"},
+                "answers": {"type": "array", "description": "Open questions that were settled in this conversation",
+                    "items": {"type": "object", "required": ["question", "answer"], "properties": {
+                        "question": {"type": "string", "description": "In its exact words"}, "answer": {"type": "string"}}}},
+                "next": {"type": "string", "description": "The next step for this person. Empty if nothing is left to search"},
+            })
+        ),
+        tool(
             "read_notes",
-            "Notes of earlier research. Without a title, the titles.",
+            "Free notes about places, registers or families. Without a title, the titles.",
             &[],
             json!({"title": {"type": "string"}})
         ),
         tool(
             "write_note",
-            "Keep a note about the research in the folder \"research\" of the tree, so that nobody looks \
-            for the same thing twice.",
+            "Keep a free note in the folder \"research\" of the tree about something that helps with many people, such as \
+            how a register works. What concerns one person goes into log_research.",
             &["title", "text"],
             json!({
             "title": {"type": "string"}, "text": {"type": "string", "description": "Markdown"}})
@@ -305,22 +394,20 @@ impl Server {
                 let version = VERSIONS.iter().find(|version| **version == asked).unwrap_or(&VERSIONS[0]);
                 let mut hello = json!({
                     "protocolVersion": version,
-                    "capabilities": {"tools": {}},
+                    "capabilities": {"tools": {}, "prompts": {}},
                     "serverInfo": {"name": "heartwood", "version": env!("CARGO_PKG_VERSION")},
                 });
-                if self.guide {
-                    hello["capabilities"]["prompts"] = json!({});
-                    hello["instructions"] = json!(match self.elsewhere {
-                        Some(_) => format!("{}\n{START_ELSEWHERE}", skills::ELSEWHERE),
-                        None => format!("{}\n{START}", skills::RULES),
-                    });
-                }
+                hello["instructions"] = json!(match self.elsewhere {
+                    Some(_) => format!("{}\n{START_ELSEWHERE}", skills::ELSEWHERE),
+                    None => format!("{}\n{START}", skills::RULES),
+                });
+                *self.client.borrow_mut() = clean(text(&params["clientInfo"], "name"));
                 hello
             }
             "ping" => json!({}),
             "tools/list" => {
                 let mut tools = if self.elsewhere.is_some() { tools_elsewhere() } else { tools() };
-                if let (true, Some(tools)) = (self.guide, tools.as_array_mut()) {
+                if let Some(tools) = tools.as_array_mut() {
                     tools.insert(0, start_task());
                 }
                 json!({"tools": tools})
@@ -334,12 +421,15 @@ impl Server {
                 });
                 json!({"prompts": prompts.collect::<Vec<_>>()})
             }
-            "prompts/get" => match self.task(text(params, "name"), text(&params["arguments"], "person")) {
+            "prompts/get" => match self
+                .settle(true)
+                .and_then(|()| self.task(text(params, "name"), text(&params["arguments"], "person")))
+            {
                 Ok(task) => json!({"messages": [{"role": "user", "content": {"type": "text", "text": task}}]}),
                 Err(e) => return failed(id, -32602, &e),
             },
             "tools/call" => {
-                let result = self.call(text(params, "name"), &params["arguments"]);
+                let result = self.watched(text(params, "name"), &params["arguments"]);
                 let failed = result.is_err();
                 let content = result.unwrap_or_else(|e| vec![Shown::Text(e)]).into_iter().map(|shown| match shown {
                     Shown::Text(text) => json!({"type": "text", "text": text}),
@@ -355,6 +445,36 @@ impl Server {
         Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
     }
 
+    fn tree(&self) -> PathBuf {
+        self.tree.borrow().clone()
+    }
+
+    /// Turns to the tree that is open now
+    fn settle(&self, begins: bool) -> Result<(), String> {
+        if self.follows {
+            let tree = choose(&self.tree(), settings::open_tree(), settings::is_open(), begins)?;
+            self.tree.replace(tree);
+        }
+        Ok(())
+    }
+
+    /// So that the user sees in the window what is asked and answered
+    fn watched(&self, tool: &str, input: &Value) -> Result<Vec<Shown>, String> {
+        if self.elsewhere.is_some() {
+            return self.call(tool, input);
+        }
+        self.settle(["start_task", "read_progress"].contains(&tool))?;
+        let call = activity::ask(&self.tree(), &self.client.borrow(), tool, input);
+        let result = self.call(tool, input);
+        let shown = result.as_deref().unwrap_or_default().iter();
+        let texts =
+            shown.clone().filter_map(|shown| if let Shown::Text(text) = shown { Some(text.as_str()) } else { None });
+        let text = result.as_ref().err().cloned().unwrap_or_else(|| texts.collect::<Vec<_>>().join("\n"));
+        let pictures = shown.filter(|shown| matches!(shown, Shown::Picture(_))).count();
+        activity::answer(&self.tree(), &call, &text, pictures, result.is_err());
+        result
+    }
+
     fn call(&self, tool: &str, input: &Value) -> Result<Vec<Shown>, String> {
         if self.elsewhere.is_some() && ONLY_IN_HEARTWOOD.contains(&tool) {
             return Err(format!("\"{tool}\" works only with a tree in Heartwood."));
@@ -364,22 +484,25 @@ impl Server {
             _ => None,
         };
         // read each time: the user and other programs change the files meanwhile
-        let reader = Reader::open(exported.as_ref().unwrap_or(&self.tree), self.living)?;
-        let resources = self.elsewhere.is_none().then_some(&reader.project.resources[..]);
+        let reader = Reader::open(exported.as_ref().unwrap_or(&self.tree()))?;
+        let (name, meant) = (&reader.project.name, text(input, "tree"));
+        if WRITE.contains(&tool) && project::key(name) != project::key(meant) {
+            return Err(format!(
+                "Nothing was written: this is for the tree \"{meant}\", and \"{name}\" is the one that you work on. If the \
+                 user has opened another tree meanwhile, ask which one they want. Else give \"{name}\" as `tree`."
+            ));
+        }
         match tool {
-            "open_page" => {
-                if self.browser && web::for_browser(&self.tree, &reader.project.resources, text(input, "url"))? {
-                    return Ok(vec![Shown::Text(BROWSER.into())]);
-                }
+            "open_scan" => {
                 let again = input["again"].as_bool().unwrap_or(false);
-                let page = web::open(&self.tree, resources, text(input, "url"), again)?;
+                let page = web::open(&self.tree(), text(input, "url"), again)?;
                 let Some((url, scans)) = web::listed_scan(&page, part(input))? else {
                     return web::show(&page, part(input), text(input, "find"));
                 };
                 if !text(input, "find").is_empty() {
                     return Err("This book is only pictures, and only text can be searched.".into());
                 }
-                let scan = web::open(&self.tree, resources, &url, again)?;
+                let scan = web::open(&self.tree(), &url, again)?;
                 let about =
                     format!("Page {} of {scans}. Its own address, for `zoom` and as evidence: {url}", part(input));
                 Ok([vec![Shown::Text(about)], web::show(&scan, 1, "")?].into_iter().flatten().collect())
@@ -391,7 +514,7 @@ impl Server {
             "zoom" => {
                 let path = match text(input, "url") {
                     "" => self.document(&reader, text(input, "name"))?,
-                    url => web::open(&self.tree, resources, url, false)?.body,
+                    url => web::open(&self.tree(), url, false)?.body,
                 };
                 let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the picture: {e}"))?;
                 let area = input["area"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_f64()? as f32));
@@ -404,11 +527,10 @@ impl Server {
         }
     }
 
-    /// A file that was attached for Claude, or that belongs to a source which may be shown
+    /// A file that was attached for the AI, or that belongs to a source
     fn document(&self, reader: &Reader, name: &str) -> Result<PathBuf, String> {
         if self.elsewhere.is_some() {
             let path = self.own_file(name)?;
-            // the text of the file would show living people
             return if is_tree(&path) {
                 Err(format!("This is a tree. Give \"{name}\" as `tree` to the tools that read one."))
             } else if attach::readable(&path) {
@@ -417,13 +539,13 @@ impl Server {
                 Err(format!("\"{name}\" is not a kind of file that can be read here."))
             };
         }
-        let attached = documents(&self.tree);
+        let attached = documents(&self.tree());
         if attached.iter().any(|file| file == name) {
-            return Ok(web::documents_dir(&self.tree)?.join(name));
+            return Ok(web::documents_dir(&self.tree())?.join(name));
         }
         if let Some(file) = reader.source_files().find(|file| *file == name) {
             let file = crate::import::percent_decode(file);
-            return project::attachment(&self.tree, &file).ok_or("This file is not in the tree.".into());
+            return project::attachment(&self.tree(), &file).ok_or("This file is not in the tree.".into());
         }
         Err(format!("There is no document \"{name}\". `list_documents` has the names of what is attached."))
     }
@@ -434,10 +556,9 @@ impl Server {
             "find_people" => Ok(reader.find_people(text(input, "words"))),
             "read_person" => reader.person(text(input, "id")),
             "check_tree" => Ok(format!("{}\n\n{}", reader.overview(), reader.check())),
-            "next_people" => {
-                let proposed: Vec<String> = proposals::list(&self.tree).into_iter().map(|p| p.person).collect();
-                reader.next_people(text(input, "from"), &proposed)
-            }
+            "next_people" => reader.next_people(text(input, "from"), &proposals::list(&self.tree())),
+            "read_progress" => Ok(format!("{}{}", named(reader), reader.progress(&proposals::list(&self.tree()))?)),
+            "log_research" => self.log(reader, input),
             "read_guide" => {
                 let guide = skills::GUIDES.iter().find(|(name, _, _)| *name == text(input, "name").to_lowercase());
                 guide.map(|(_, _, text)| text.to_string()).ok_or("There is no such guide.".into())
@@ -446,23 +567,23 @@ impl Server {
             "list_documents" if self.elsewhere.is_some() => self.own_files(text(input, "words")),
             "list_documents" => {
                 let words = text(input, "words").to_lowercase();
-                let mut names = documents(&self.tree);
+                let mut names = documents(&self.tree());
                 names.retain(|name| words.split_whitespace().all(|word| name.to_lowercase().contains(word)));
                 Ok(if names.is_empty() { "There are none.".into() } else { names.join("\n") })
             }
             "read_source" => reader.source(text(input, "id")),
             "list_resources" => reader.resources(),
             "suggest_resource" => self.keep(&new_resource(reader, input)?),
-            "list_proposals" => Ok(self.proposals(reader)),
+            "list_proposals" => Ok(self.proposals()),
             "read_notes" => reader.notes(text(input, "title")),
-            "propose" => self.keep(&proposal(reader, input, self.guide)?),
+            "propose" => self.keep(&proposal(reader, input)?),
             "start_task" => self.task(text(input, "task"), text(input, "person")),
-            "write_note" => write_note(&self.tree, text(input, "title"), text(input, "text")),
+            "write_note" => write_note(&self.tree(), text(input, "title"), text(input, "text")),
             _ => Err(format!("There is no tool \"{tool}\".")),
         }
     }
 
-    /// How to do a task, with what Claude has to know about the tree
+    /// How to do a task, with what the AI has to know about the tree
     fn task(&self, name: &str, person: &str) -> Result<String, String> {
         let about = match (name, person) {
             (_, "") => String::new(),
@@ -478,13 +599,45 @@ impl Server {
         if self.elsewhere.is_some() {
             return Ok(format!("{}\n{task}", skills::ELSEWHERE));
         }
-        let reader = Reader::open(&self.tree, self.living)?;
-        Ok(format!(
-            "{}\n{task}\n\nThe tree: {}\n\nResources:\n{}",
-            skills::RULES,
-            reader.overview(),
-            reader.resources()?
-        ))
+        let reader = Reader::open(&self.tree())?;
+        let state = if name == "tree" { reader.progress(&proposals::list(&self.tree()))? } else { reader.overview() };
+        Ok(format!("{}\n{task}\n\n{}{state}\n\nResources:\n{}", skills::RULES, named(&reader), reader.resources()?))
+    }
+
+    /// What was done, for the user and for the next conversation
+    fn log(&self, reader: &Reader, input: &Value) -> Result<String, String> {
+        let person = match text(input, "person") {
+            "" => "",
+            name => &reader.find_person(name)?.id,
+        };
+        let mut searched = Vec::new();
+        for item in input["searched"].as_array().into_iter().flatten() {
+            let result = RESULTS.iter().find(|(word, _)| *word == text(item, "result"));
+            let (_, result) = result.ok_or("Give a result for each search: found, nothing, unsure or closed.")?;
+            if clean(text(item, "where")).is_empty() {
+                return Err("Say for each search where it was.".into());
+            }
+            searched.push(Search {
+                place: text(item, "where").into(),
+                url: text(item, "url").into(),
+                what: text(item, "what").into(),
+                result: result.to_string(),
+                note: text(item, "note").into(),
+                ..Default::default()
+            });
+        }
+        let questions = input["questions"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let answers = input["answers"].as_array().into_iter().flatten();
+        let entry = Entry {
+            searched,
+            questions: questions.map(String::from).collect(),
+            answers: answers.map(|a| (clean(text(a, "question")), text(a, "answer").into())).collect(),
+            note: text(input, "note").into(),
+            next: text(input, "next").into(),
+            by: self.client.borrow().clone(),
+        };
+        log::add(&self.tree(), &reader.project.logs, person, &entry)?;
+        Ok("Written down. The user sees it in Heartwood, and `read_progress` shows it to the next conversation.".into())
     }
 
     /// The folder that the user chose for documents and exported trees
@@ -549,7 +702,7 @@ impl Server {
             return Err(format!("\"{name}\" is not a GEDCOM file (.ged or .gdz)."));
         }
         let bytes = std::fs::read(&file).map_err(|e| format!("Could not read {name}: {e}"))?;
-        let trees = web::documents_dir(&self.tree)?;
+        let trees = web::documents_dir(&self.tree())?;
         let made = trees.join(format!("{:016x}", hash(&bytes)));
         let title = project::file_name(&file.file_stem().unwrap_or_default().to_string_lossy());
         if !made.join(&title).is_dir() {
@@ -572,16 +725,16 @@ impl Server {
 
     fn keep(&self, proposal: &Proposal) -> Result<String, String> {
         let same = |p: &&Proposal| Proposal { number: 0, ..Proposal::clone(p) } == *proposal;
-        if let Some(same) = proposals::list(&self.tree).iter().find(same) {
+        if let Some(same) = proposals::list(&self.tree()).iter().find(same) {
             return Err(format!("You have proposed this already, it is number {}.", same.number));
         }
-        let number = proposals::add(&self.tree, proposal)?;
+        let number = proposals::add(&self.tree(), proposal)?;
         Ok(format!("Proposal {number} waits for the user's decision."))
     }
 
-    fn proposals(&self, reader: &Reader) -> String {
-        let lines = proposals::list(&self.tree).into_iter().map(|p| {
-            let person = reader.project.people.iter().position(|q| q.id == p.person).map(|i| reader.refer(i));
+    fn proposals(&self) -> String {
+        let lines = proposals::list(&self.tree()).into_iter().map(|p| {
+            let person = Some(p.person).filter(|id| !id.is_empty());
             let facts: Vec<String> = p.facts.iter().map(|fact| format!("{}: {}", fact.key, fact.new)).collect();
             let state = match p.state {
                 State::Waiting => "waiting",
@@ -652,12 +805,12 @@ fn new_resource(reader: &Reader, input: &Value) -> Result<Proposal, String> {
     })
 }
 
-/// What the agent proposes, once it holds together. A new source needs something to look at, unless the user can
-/// have shown it to Claude in another program.
-fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal, String> {
+/// What the agent proposes, once it holds together. A new source can be something that the user attached to the chat, so
+/// it may come without an address.
+fn proposal(reader: &Reader, input: &Value) -> Result<Proposal, String> {
     let person = match text(input, "person") {
         "" => None,
-        name => Some(reader.find_open(name)?),
+        name => Some(reader.find_person(name)?),
     };
     let mut facts = Vec::new();
     for (key, new) in input["facts"].as_object().into_iter().flatten() {
@@ -706,15 +859,8 @@ fn proposal(reader: &Reader, input: &Value, elsewhere: bool) -> Result<Proposal,
         }
         item.source = match reader.find_source(&item.source) {
             Some(source) => source.id.clone(),
-            None if !clean(&item.source).is_empty() && (attached || elsewhere || item.url.starts_with("http")) => {
-                clean(&item.source)
-            }
-            None => {
-                return Err(format!(
-                    "There is no source \"{}\". Use an id from list_sources, or give the url or file of a new source.",
-                    item.source
-                ));
-            }
+            None if !clean(&item.source).is_empty() => clean(&item.source),
+            None => return Err("Name the source: an id from list_sources, or the title of a new one.".into()),
         };
         if key == "findings" { &mut findings } else { &mut evidence }.push(item);
     }
@@ -788,14 +934,18 @@ mod tests {
     use super::*;
     use crate::import;
 
-    fn server(living: bool) -> (tempfile::TempDir, Server) {
+    fn server() -> (tempfile::TempDir, Server) {
         let dir = tempfile::tempdir().unwrap();
         import::import(dir.path(), Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
         let tree = dir.path().to_path_buf();
-        (dir, Server { tree, living, guide: false, browser: false, elsewhere: None })
+        let tree = RefCell::new(tree);
+        (dir, Server { tree, follows: false, client: Default::default(), elsewhere: None })
     }
 
-    fn call(server: &Server, tool: &str, input: Value) -> (String, bool) {
+    fn call(server: &Server, tool: &str, mut input: Value) -> (String, bool) {
+        if WRITE.contains(&tool) && input["tree"].is_null() {
+            input["tree"] = json!(server.tree().file_name().unwrap().to_string_lossy());
+        }
         let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": tool, "arguments": input}});
         let answer = server.answer(&message.to_string()).unwrap();
@@ -804,8 +954,32 @@ mod tests {
     }
 
     #[test]
+    fn follows_the_open_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = ["Marsh", "Oakley"].map(|name| dir.path().join(name));
+        [&a, &b].into_iter().for_each(|tree| std::fs::create_dir(tree).unwrap());
+        let (none, open) = (Path::new(""), |tree: &Path| Some(tree.to_path_buf()));
+        assert!(choose(none, None, true, true).unwrap_err().contains("No tree is open"));
+        assert!(choose(none, open(&dir.path().join("gone")), true, true).unwrap_err().contains("No tree is open"));
+        assert!(choose(none, open(&a), false, true).unwrap_err().contains("not running"));
+        assert_eq!(choose(none, open(&a), true, false).unwrap(), a);
+        assert_eq!(choose(&a, open(&a), false, false).unwrap(), a, "the window was closed meanwhile");
+        let other = choose(&a, open(&b), true, false).unwrap_err();
+        assert!(other.contains("\"Oakley\" instead of \"Marsh\""), "{other}");
+        assert_eq!(choose(&a, open(&b), true, true).unwrap(), b);
+
+        // another conversation has turned to another tree
+        let (_dir, server) = server();
+        let note = |tree: &str| call(&server, "write_note", json!({"tree": tree, "title": "Hull", "text": "x"}));
+        assert!(note("Marsh").0.starts_with("Nothing was written"));
+        let name = server.tree().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(note(&name).1);
+        assert!(call(&server, "read_progress", json!({})).0.contains(&name));
+    }
+
+    #[test]
     fn speaks_the_protocol() {
-        let (_dir, server) = server(false);
+        let (_dir, server) = server();
         let hello = json!({"id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}});
         assert_eq!(server.answer(&hello.to_string()).unwrap()["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(server.answer(r#"{"method": "notifications/initialized"}"#), None);
@@ -820,12 +994,10 @@ mod tests {
 
     #[test]
     fn guides_claude_in_another_program() {
-        let (_dir, server) = server(false);
+        let (_dir, server) = server();
         let ask = |server: &Server, method: &str, params: Value| {
             server.answer(&json!({"id": 1, "method": method, "params": params}).to_string()).unwrap()["result"].clone()
         };
-        assert!(ask(&server, "initialize", json!({}))["instructions"].is_null());
-        let server = Server { guide: true, ..server };
         assert!(ask(&server, "initialize", json!({}))["instructions"].as_str().unwrap().contains("start_task"));
         assert_eq!(ask(&server, "tools/list", json!({}))["tools"][0]["name"], "start_task");
         let prompts = ask(&server, "prompts/list", json!({}));
@@ -852,11 +1024,12 @@ mod tests {
         std::fs::write(documents.join("scans/key.pem"), "secret").unwrap();
         std::fs::write(folder.path().join("private.txt"), "secret").unwrap();
         let elsewhere = Some(Elsewhere { documents: Some(documents.clone()) });
-        let server = Server { tree, living: false, guide: true, browser: false, elsewhere };
+        let tree = RefCell::new(tree);
+        let server = Server { tree, follows: false, client: Default::default(), elsewhere };
         let ask =
             |method: &str| server.answer(&json!({"id": 1, "method": method}).to_string()).unwrap()["result"].clone();
 
-        // what Claude is told fits the tools that it has
+        // what the AI is told fits the tools that it has
         let hello = ask("initialize")["instructions"].as_str().unwrap().to_string();
         assert!(hello.contains("not in Heartwood") && hello.contains("start_task"));
         let tools = ask("tools/list")["tools"].as_array().unwrap().clone();
@@ -869,7 +1042,7 @@ mod tests {
         assert!(!call(&server, "propose", json!({})).1);
         let task = call(&server, "start_task", json!({"task": "verify", "person": "Edith Marsh"}));
         assert!(task.1 && task.0.contains("The person: Edith Marsh") && !task.0.contains("The tree:"));
-        assert!(task.0.contains("Never open them"), "sites that forbid AI");
+        assert!(task.0.contains("forbid programs or AI"), "sites that forbid AI");
 
         // the user's folder, and nothing beside it
         assert_eq!(call(&server, "list_documents", json!({})).0, "Our tree.GED\nscans/34.jpg");
@@ -889,20 +1062,21 @@ mod tests {
         assert!(!call(&server, "check_tree", json!({"tree": "scans/34.jpg"})).1);
         assert!(read("check_tree", json!({})).0.starts_with("Our tree: 17 people"));
         assert!(read("read_person", json!({"id": "Edith Marsh"})).1);
-        assert!(!read("find_people", json!({})).0.contains("Rose"));
+        assert!(read("find_people", json!({})).0.contains("Rose"));
         let text = std::fs::read_to_string(family).unwrap().replace("Edith", "Judith");
         std::fs::write(documents.join("Our tree.GED"), text).unwrap();
         assert!(read("read_person", json!({"id": "Judith Marsh"})).1);
 
-        // any public site, unless it forbids it
+        // scans of any public site, unless it forbids it
         let head = "200 OK\r\nContent-Type: text/html\r\n".to_string();
         let rules = b"User-agent: *\nDisallow: /closed".to_vec();
         let robots = ("/robots.txt", "200 OK\r\n".to_string(), rules);
         let (site, _) =
             web::tests::website(vec![robots, ("/a", head.clone(), b"Births".to_vec()), ("/closed", head, vec![])]);
-        assert_eq!(call(&server, "open_page", json!({"url": format!("{site}/a")})).0, "Births");
-        assert!(!call(&server, "open_page", json!({"url": format!("{site}/closed")})).1);
-        assert!(!call(&server, "open_page", json!({"url": "https://www.geni.com/"})).1);
+        let page = call(&server, "open_scan", json!({"url": format!("{site}/a")}));
+        assert!(!page.1 && page.0.contains("your own tool"), "{}", page.0);
+        assert!(!call(&server, "open_scan", json!({"url": format!("{site}/closed")})).1);
+        assert!(!call(&server, "open_scan", json!({"url": "https://www.geni.com/"})).1);
 
         let server = Server { elsewhere: Some(Elsewhere { documents: None }), ..server };
         assert!(call(&server, "list_documents", json!({})).0.contains("has not chosen"));
@@ -911,47 +1085,22 @@ mod tests {
 
     /// Rose was born in 1985 and nothing says that she died
     #[test]
-    fn living_people_stay_hidden() {
-        let (dir, server) = server(false);
-        std::fs::write(
-            dir.path().join("sources/Rose Oakley, birth.md"),
-            "---\n---\nAbout [[Rose Oakley|our Rosie]].\n",
-        )
-        .unwrap();
-        let thomas = dir.path().join("people/Thomas Oakley (1921).md");
-        let text = std::fs::read_to_string(&thomas).unwrap() + "\nGrandfather of [[Rose Oakley|our Rosie]].\n";
-        std::fs::write(&thomas, text).unwrap();
-        let everything = [
-            call(&server, "find_people", json!({})),
-            call(&server, "find_people", json!({"words": "Rose"})),
-            call(&server, "check_tree", json!({})),
-            call(&server, "list_sources", json!({})),
-            call(&server, "next_people", json!({})),
-            call(&server, "read_person", json!({"id": "Martin Oakley"})),
-            call(&server, "read_person", json!({"id": "Rose Oakley"})),
-            call(&server, "read_person", json!({"id": "Thomas Oakley (1921)"})),
-        ];
-        for (text, _) in &everything {
-            let text = text.replace("\"Rose Oakley\"", ""); // what was asked for
-            assert!(!text.contains("Rose") && !text.contains("Rosie") && !text.contains("1985"), "{text}");
-        }
-        assert!(everything[7].0.contains("Thomas Oakley (1921)") && everything[7].0.contains("living-"));
-        let source = everything[3].0.split("[[source-").nth(1).unwrap().split("]]").next().unwrap();
-        let (text, ok) = call(&server, "read_source", json!({"id": format!("source-{source}")}));
-        assert!(ok && !text.contains("Ros"), "{text}");
+    fn everyone_is_there() {
+        let (_dir, server) = server();
+        let (rose, found) = call(&server, "read_person", json!({"id": "Rose Oakley"}));
+        assert!(found && rose.contains("1985"), "{rose}");
+        assert!(call(&server, "find_people", json!({})).0.contains("[[Rose Oakley]]"));
+        let change = json!({"person": "Rose Oakley", "facts": {"born": "1986"}, "reason": "x", "confidence": "likely"});
+        assert!(call(&server, "propose", change).1);
+    }
 
-        let hidden = everything[0].0.lines().find(|line| line.starts_with("living-")).unwrap();
-        let shown = call(&server, "read_person", json!({"id": hidden}));
-        assert!(shown.1 && shown.0.contains("hidden"), "{}", shown.0);
-        let change = json!({"person": hidden, "facts": {"born": "1986"}, "reason": "x", "confidence": "likely"});
-        assert!(!call(&server, "propose", change).1);
-        let server = Server { living: true, ..server };
-        assert!(call(&server, "find_people", json!({"words": "Rose"})).0.contains("Rose Oakley"));
+    fn source_of(tree: &Path) -> String {
+        project::open(tree).unwrap().sources[0].id.clone()
     }
 
     #[test]
     fn proposes_and_leaves_the_tree_alone() {
-        let (dir, server) = server(false);
+        let (dir, server) = server();
         let path = dir.path().join("people/Thomas Oakley (1921).md");
         let before = std::fs::read_to_string(&path).unwrap();
         let born = |facts: Value, more: Value| {
@@ -964,7 +1113,7 @@ mod tests {
             (json!({"born": "2 FEB 1921"}), json!({})), // as it is
             (json!({"photo": "x.jpg"}), json!({})),
             (json!({"born": 1921}), json!({})),
-            (json!({"born": "1922"}), json!({"evidence": [{"fact": "born", "source": "Nowhere"}]})),
+            (json!({"born": "1922"}), json!({"evidence": [{"fact": "born", "source": " "}]})),
             (json!({"born": "1922"}), json!({"person": "Nobody"})),
             (json!({"born": "1922"}), json!({"person": ""})),
             (json!({"born": "1922"}), json!({"confidence": "very"})),
@@ -982,18 +1131,32 @@ mod tests {
             call(&server, "list_proposals", json!({})).0.contains("Thomas Oakley (1921), born: 3 FEB 1921: waiting")
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // the evidence is in the file already
+        let ask = |tool: &str, input: Value| call(&server, tool, input).0;
+        let vera = dir.path().join("people/Vera Holt.md");
+        let lines = ["Name", "Born", "parents"].map(|fact| format!("- {fact}: [[{}]], p. 1\n", source_of(dir.path())));
+        let as_it_was = std::fs::read(&vera).unwrap();
+        let died = vec![("deceased", Some("true".into()))];
+        project::save(&vera, &died, Some(&format!("## Evidence\n\n{}", lines.concat()))).unwrap();
+        let next = ask("next_people", json!({}));
+        let first = next.lines().nth(1).unwrap();
+        assert!(first.contains("Vera Holt") && first.contains("propose the badge"), "{next}");
+        assert!(ask("read_person", json!({"id": "Vera Holt"})).contains("propose the badge now"));
+        let badge = json!({"person": "Vera Holt", "verify": true, "reason": "Her baptism", "confidence": "certain"});
+        assert!(proposal(&Reader::open(dir.path()).unwrap(), &badge).unwrap().verify);
+        std::fs::write(&vera, as_it_was).unwrap();
         // someone who is verified: whether the badge stays has to be said
         let edith = dir.path().join("people/Edith Marsh.md");
-        let source = &project::open(dir.path()).unwrap().sources[0].id;
+        let source = source_of(dir.path());
         let note = format!("## Evidence\n\n- [[{source}]]");
         project::save(&edith, &vec![("verified", Some("2026-12-28".into()))], Some(&note)).unwrap();
         let change = |facts: Value, more: Value| {
             let mut input = json!({"person": "Edith Marsh", "facts": facts, "reason": "x", "confidence": "likely"});
             input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-            proposal(&Reader::open(dir.path(), false).unwrap(), &input, false)
+            proposal(&Reader::open(dir.path()).unwrap(), &input)
         };
         assert!(change(json!({"born": "1926"}), json!({})).unwrap_err().contains("is verified"));
-        assert!(change(json!({"birthplace": "Hull"}), json!({})).is_ok());
+        assert!(change(json!({"birthplace": "Hull", "died": "1997"}), json!({})).is_ok());
         let people = project::open(dir.path()).unwrap().people;
         for (verify, lost) in [(true, 0), (false, 1)] {
             let change = change(json!({"born": "1926"}), json!({"verify": verify})).unwrap();
@@ -1014,24 +1177,57 @@ mod tests {
         assert!(!new("Ada Finch 2", "#1").1 && !new("Ada Finch 2", "#9").1);
         assert_eq!(proposals::list(dir.path())[2].partners, ["#2"]);
 
+        // the next conversation goes on where this one ends
+        let log = |input: Value| call(&server, "log_research", input);
+        assert!(!log(json!({"person": "Thomas Oakley (1921)", "searched": [{"where": "Hull"}], "next": ""})).1);
+        assert!(!log(json!({"person": "Nobody", "next": ""})).1);
+        let hello = json!({"id": 0, "method": "initialize", "params": {"clientInfo": {"name": "some-ai"}}});
+        server.answer(&hello.to_string());
+        let searched =
+            json!([{"where": "Hull baptisms", "what": "1918-1922", "result": "nothing", "url": "https://a.org/b"}]);
+        let next = json!({"person": "[[Walter Marsh]]", "searched": searched, "next": "Look in York",
+            "questions": ["Is there a family Bible?"], "note": "Not the baker"});
+        assert!(log(next).1);
+        assert!(log(json!({"person": "Thomas Oakley (1921)", "next": "Ask in Hull"})).1);
+        let progress = call(&server, "read_progress", json!({})).0;
+        assert!(progress.contains("- Walter Marsh: next: Look in York"), "{progress}");
+        assert!(
+            progress.contains("Walter Marsh: Is there a family Bible?") && progress.contains("no evidence yet for")
+        );
+        let walter = call(&server, "read_person", json!({"id": "Walter Marsh"})).0;
+        assert!(walter.contains("Hull baptisms https://a.org/b, 1918-1922: nothing found"), "{walter}");
+        assert!(walter.contains("Not the baker") && walter.contains("not answered yet"));
+        let project = project::open(dir.path()).unwrap();
+        let file = project.logs.iter().find(|log| log.about == "Walter Marsh").unwrap();
+        assert_eq!(file.by, "some-ai");
+        log::answer(dir.path(), &file.id, "Is there a family Bible?", "Yes, at my aunt's").unwrap();
+        let task = call(&server, "start_task", json!({"task": "tree"})).0;
+        assert!(task.contains("Answer: Yes, at my aunt's"), "{task}");
+        let first = task.split("Next:\n").nth(1).unwrap().lines().next().unwrap();
+        assert!(first.contains("Walter Marsh") && first.contains("HAS ANSWERED"), "{first}");
+        // and the user sees all of it
+        let asked = activity::list(dir.path(), 100);
+        let last = asked.last().unwrap();
+        assert_eq!((last.by.as_str(), last.tool.as_str()), ("some-ai", "start_task"));
+        assert!(asked.iter().any(|call| call.answer.as_ref().is_some_and(|answer| answer.failed)));
+
         assert!(call(&server, "write_note", json!({"title": "../a: b", "text": "Looked."})).1);
-        assert_eq!(std::fs::read_dir(dir.path().join("research")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(dir.path().join("research")).unwrap().count(), 3);
     }
 
     #[test]
     fn searches_and_reads() {
-        let (dir, server) = server(false);
+        let (dir, server) = server();
         let tree = dir.path();
         assert!(call(&server, "list_resources", json!({})).0.contains("no resources"));
         let scan = web::tests::jpeg(300, 300);
         let head = "200 OK\r\nContent-Type: image/jpeg\r\n".to_string();
         let (site, _) = web::tests::website(vec![("/34.jpg", head, scan.clone())]);
         let url = format!("{site}/34.jpg");
-        assert!(!call(&server, "open_page", json!({"url": url})).1);
         assert!(call(&server, "suggest_resource", json!({"title": "Hull", "url": site, "reason": "By year."})).1);
         proposals::accept(tree, proposals::list(tree).remove(0)).unwrap();
         assert!(call(&server, "list_resources", json!({})).0.contains("By year."));
-        assert!(call(&server, "open_page", json!({"url": url})).1);
+        assert!(call(&server, "open_scan", json!({"url": url})).1);
         assert!(
             call(&server, "zoom", json!({"url": url, "area": [0, 0, 50, 50]})).0.contains("3 times, slices 1 to 1")
         );
@@ -1067,7 +1263,7 @@ mod tests {
         assert_eq!(call(&server, "list_documents", json!({"words": "book"})).0, "Book.djvu");
         assert!(call(&server, "open_document", json!({"name": "Page.html"})).0.contains("Marsh"));
         assert!(call(&server, "open_document", json!({"name": "Page.html", "find": "mar"})).0.starts_with("1 places"));
-        assert!(!call(&server, "open_page", json!({"url": url, "find": "mar"})).1, "a picture has no text");
+        assert!(!call(&server, "open_scan", json!({"url": url, "find": "mar"})).1, "a picture has no text");
 
         assert!(call(&server, "read_source", json!({"id": "Hull 1926"})).0.contains("file: media/Hull 1926.jpg"));
         assert!(call(&server, "open_document", json!({"name": "media/Hull 1926.jpg"})).1);
@@ -1077,7 +1273,7 @@ mod tests {
         assert!(call(&server, "write_note", json!({"title": "Marsh", "text": "Not in Hull. See [[Rose Oakley]]."})).1);
         let titles = call(&server, "read_notes", json!({})).0;
         assert!(titles.ends_with(" Marsh"), "{titles}");
-        assert_eq!(call(&server, "read_notes", json!({"title": titles})).0, "Not in Hull. See (living person).");
+        assert_eq!(call(&server, "read_notes", json!({"title": titles})).0, "Not in Hull. See [[Rose Oakley]].");
         assert!(!call(&server, "read_notes", json!({"title": "../people/Edith Marsh"})).1);
     }
 }
