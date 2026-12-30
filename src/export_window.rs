@@ -3,8 +3,7 @@
 
 use crate::app::App;
 use crate::export::{self, Choices};
-use crate::parts::{count, row, small};
-use crate::research;
+use crate::parts::{row, small};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::notification::Notification;
@@ -24,8 +23,6 @@ struct Export {
     tree: PathBuf,
     folder: PathBuf,
     choices: Choices,
-    /// How many may be alive
-    living: usize,
     busy: bool,
 }
 
@@ -39,7 +36,6 @@ impl App {
             folder: tree.parent().unwrap_or(&tree).to_path_buf(),
             tree,
             choices: Choices { media: true, ..Default::default() },
-            living: research::may_be_alive(self.people()).len(),
             busy: false,
         });
         window.open_dialog(cx, move |dialog, _, _| dialog.p_0().w(px(620.0)).child(view.clone()));
@@ -124,16 +120,6 @@ impl Render for Export {
             Choices { archive: true, .. } => "They are inside the file.",
             _ => "If there are any, you get a folder with the .ged file and them.",
         };
-        let living = Checkbox::new("hide-living").label("Hide people who may be alive").checked(choices.hide_living);
-        let living = living.on_click(cx.listener(|view, checked: &bool, _, cx| {
-            view.choices.hide_living = *checked;
-            cx.notify();
-        }));
-        let living_hint = format!(
-            "{}. Each becomes \"Living\", with no dates, notes or pictures. Their full names are taken out of other \
-             texts, but a nickname can remain.",
-            count(self.living, "person", "people")
-        );
         let folder = Button::new("export-folder").label("Choose…");
         let folder = folder.on_click(cx.listener(|view, _, window, cx| view.choose_folder(window, cx)));
         let folder = div()
@@ -144,9 +130,6 @@ impl Render for Export {
             .child(folder);
         let export = Button::new("export").primary().label("Export").loading(self.busy).disabled(self.busy);
         let export = export.on_click(cx.listener(|view, _, window, cx| view.export(window, cx)));
-        let option = |checkbox: Checkbox, hint: String| {
-            div().v_flex().gap_1().child(checkbox).child(small(hint, cx).pl(px(24.0)))
-        };
         let line = || div().h(px(1.0)).bg(cx.theme().border);
         div()
             .v_flex()
@@ -167,8 +150,7 @@ impl Render for Export {
                     .py_5()
                     .child(row("Format", about, formats, cx))
                     .child(line())
-                    .child(option(media, media_hint.into()))
-                    .child(option(living, living_hint))
+                    .child(div().v_flex().gap_1().child(media).child(small(media_hint, cx).pl(px(24.0))))
                     .child(line())
                     .child(folder)
                     .child(div().h_flex().justify_end().child(export)),

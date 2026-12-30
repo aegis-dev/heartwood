@@ -323,6 +323,9 @@ impl App {
             self.show_view(view);
             self.form = None;
             self.focus.focus(window, cx);
+            if view == View::Research {
+                self.show_notice(window, cx);
+            }
             cx.notify();
         }
     }
@@ -811,6 +814,7 @@ pub mod tests {
             let window = cx.update(|cx| {
                 gpui_kit::init(cx);
                 super::install(cx);
+                settings::change(cx, |settings| settings.told_about_ai = true); // the notice would be in the way
                 let bounds = Bounds { origin: Default::default(), size: size(px(1280.0), px(800.0)) };
                 let options =
                     WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
@@ -896,7 +900,6 @@ pub mod tests {
         let folder = to.path().to_path_buf();
         test.cx.simulate_path_prompt_response(|_| Some(vec![folder]));
         test.settle();
-        test.act(|window, cx| window.click("hide-living", cx));
         test.act(|window, cx| window.click(".gdz", cx));
         test.act(|window, cx| window.click("export", cx));
         test.cx.executor().allow_parking();

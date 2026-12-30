@@ -21,8 +21,6 @@ pub struct Server {
     tree: RefCell<PathBuf>,
     /// Does it work on the tree that is open in Heartwood, whichever that is?
     follows: bool,
-    /// May living people be named?
-    living: bool,
     /// What the AI app calls itself
     client: RefCell<String>,
     /// For a tree that is not in Heartwood. `tree` is an empty folder then.
@@ -35,10 +33,10 @@ struct Elsewhere {
 }
 
 /// Answers until the app closes the connection. Without a tree it is about the one that is open in Heartwood.
-pub fn serve(tree: Option<PathBuf>, living: bool) {
+pub fn serve(tree: Option<PathBuf>) {
     let follows = tree.is_none();
     let tree = RefCell::new(tree.unwrap_or_default());
-    Server { tree, follows, living, client: Default::default(), elsewhere: None }.run();
+    Server { tree, follows, client: Default::default(), elsewhere: None }.run();
 }
 
 /// Which tree the next request is about. `used` was the last one, `open` is the one in Heartwood, `window` says if the
@@ -75,16 +73,16 @@ fn choose(used: &Path, open: Option<PathBuf>, window: bool, begins: bool) -> Res
 }
 
 /// The same without a tree in Heartwood
-pub fn serve_elsewhere(documents: Option<PathBuf>, living: bool) {
+pub fn serve_elsewhere(documents: Option<PathBuf>) {
     // the user chose the folder of their tree in the extension for trees that are kept elsewhere
     if let Some(tree) = documents.as_ref().filter(|folder| folder.join(project::PEOPLE).is_dir()) {
-        return serve(Some(tree.clone()), living);
+        return serve(Some(tree.clone()));
     }
     match settings::no_tree() {
         Ok(tree) => {
             let elsewhere = Some(Elsewhere { documents });
             let tree = RefCell::new(tree);
-            Server { tree, follows: false, living, client: Default::default(), elsewhere }.run()
+            Server { tree, follows: false, client: Default::default(), elsewhere }.run()
         }
         Err(e) => eprintln!("{e}"),
     }
@@ -503,7 +501,7 @@ impl Server {
             _ => None,
         };
         // read each time: the user and other programs change the files meanwhile
-        let reader = Reader::open(exported.as_ref().unwrap_or(&self.tree()), self.living)?;
+        let reader = Reader::open(exported.as_ref().unwrap_or(&self.tree()))?;
         let (name, meant) = (&reader.project.name, text(input, "tree"));
         if WRITE.contains(&tool) && project::key(name) != project::key(meant) {
             return Err(format!(
@@ -552,11 +550,10 @@ impl Server {
         }
     }
 
-    /// A file that was attached for the AI, or that belongs to a source which may be shown
+    /// A file that was attached for the AI, or that belongs to a source
     fn document(&self, reader: &Reader, name: &str) -> Result<PathBuf, String> {
         if self.elsewhere.is_some() {
             let path = self.own_file(name)?;
-            // the text of the file would show living people
             return if is_tree(&path) {
                 Err(format!("This is a tree. Give \"{name}\" as `tree` to the tools that read one."))
             } else if attach::readable(&path) {
@@ -600,7 +597,7 @@ impl Server {
             "read_source" => reader.source(text(input, "id")),
             "list_resources" => reader.resources(),
             "suggest_resource" => self.keep(&new_resource(reader, input)?),
-            "list_proposals" => Ok(self.proposals(reader)),
+            "list_proposals" => Ok(self.proposals()),
             "read_notes" => reader.notes(text(input, "title")),
             "propose" => self.keep(&proposal(reader, input)?),
             "start_task" => self.task(text(input, "task"), text(input, "person")),
@@ -625,7 +622,7 @@ impl Server {
         if self.elsewhere.is_some() {
             return Ok(format!("{}\n{task}", skills::ELSEWHERE));
         }
-        let reader = Reader::open(&self.tree(), self.living)?;
+        let reader = Reader::open(&self.tree())?;
         let state = if name == "tree" { reader.progress(&proposals::list(&self.tree()))? } else { reader.overview() };
         Ok(format!("{}\n{task}\n\n{}{state}\n\nResources:\n{}", skills::RULES, named(&reader), reader.resources()?))
     }
@@ -634,7 +631,7 @@ impl Server {
     fn log(&self, reader: &Reader, input: &Value) -> Result<String, String> {
         let person = match text(input, "person") {
             "" => "",
-            name => &reader.find_open(name)?.id,
+            name => &reader.find_person(name)?.id,
         };
         let mut searched = Vec::new();
         for item in input["searched"].as_array().into_iter().flatten() {
@@ -758,9 +755,9 @@ impl Server {
         Ok(format!("Proposal {number} waits for the user's decision."))
     }
 
-    fn proposals(&self, reader: &Reader) -> String {
+    fn proposals(&self) -> String {
         let lines = proposals::list(&self.tree()).into_iter().map(|p| {
-            let person = reader.project.people.iter().position(|q| q.id == p.person).map(|i| reader.refer(i));
+            let person = Some(p.person).filter(|id| !id.is_empty());
             let facts: Vec<String> = p.facts.iter().map(|fact| format!("{}: {}", fact.key, fact.new)).collect();
             let state = match p.state {
                 State::Waiting => "waiting",
@@ -836,7 +833,7 @@ fn new_resource(reader: &Reader, input: &Value) -> Result<Proposal, String> {
 fn proposal(reader: &Reader, input: &Value) -> Result<Proposal, String> {
     let person = match text(input, "person") {
         "" => None,
-        name => Some(reader.find_open(name)?),
+        name => Some(reader.find_person(name)?),
     };
     let mut facts = Vec::new();
     for (key, new) in input["facts"].as_object().into_iter().flatten() {
@@ -960,12 +957,12 @@ mod tests {
     use super::*;
     use crate::import;
 
-    fn server(living: bool) -> (tempfile::TempDir, Server) {
+    fn server() -> (tempfile::TempDir, Server) {
         let dir = tempfile::tempdir().unwrap();
         import::import(dir.path(), Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oakley.ged"))).unwrap();
         let tree = dir.path().to_path_buf();
         let tree = RefCell::new(tree);
-        (dir, Server { tree, follows: false, living, client: Default::default(), elsewhere: None })
+        (dir, Server { tree, follows: false, client: Default::default(), elsewhere: None })
     }
 
     fn call(server: &Server, tool: &str, mut input: Value) -> (String, bool) {
@@ -995,7 +992,7 @@ mod tests {
         assert_eq!(choose(&a, open(&b), true, true).unwrap(), b);
 
         // another conversation has turned to another tree
-        let (_dir, server) = server(false);
+        let (_dir, server) = server();
         let note = |tree: &str| call(&server, "write_note", json!({"tree": tree, "title": "Hull", "text": "x"}));
         assert!(note("Marsh").0.starts_with("Nothing was written"));
         let name = server.tree().file_name().unwrap().to_string_lossy().into_owned();
@@ -1005,7 +1002,7 @@ mod tests {
 
     #[test]
     fn speaks_the_protocol() {
-        let (_dir, server) = server(false);
+        let (_dir, server) = server();
         let hello = json!({"id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}});
         assert_eq!(server.answer(&hello.to_string()).unwrap()["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(server.answer(r#"{"method": "notifications/initialized"}"#), None);
@@ -1020,7 +1017,7 @@ mod tests {
 
     #[test]
     fn guides_claude_in_another_program() {
-        let (_dir, server) = server(false);
+        let (_dir, server) = server();
         let ask = |server: &Server, method: &str, params: Value| {
             server.answer(&json!({"id": 1, "method": method, "params": params}).to_string()).unwrap()["result"].clone()
         };
@@ -1051,7 +1048,7 @@ mod tests {
         std::fs::write(folder.path().join("private.txt"), "secret").unwrap();
         let elsewhere = Some(Elsewhere { documents: Some(documents.clone()) });
         let tree = RefCell::new(tree);
-        let server = Server { tree, follows: false, living: false, client: Default::default(), elsewhere };
+        let server = Server { tree, follows: false, client: Default::default(), elsewhere };
         let ask =
             |method: &str| server.answer(&json!({"id": 1, "method": method}).to_string()).unwrap()["result"].clone();
 
@@ -1088,7 +1085,7 @@ mod tests {
         assert!(!call(&server, "check_tree", json!({"tree": "scans/34.jpg"})).1);
         assert!(read("check_tree", json!({})).0.starts_with("Our tree: 17 people"));
         assert!(read("read_person", json!({"id": "Edith Marsh"})).1);
-        assert!(!read("find_people", json!({})).0.contains("Rose"));
+        assert!(read("find_people", json!({})).0.contains("Rose"));
         let text = std::fs::read_to_string(family).unwrap().replace("Edith", "Judith");
         std::fs::write(documents.join("Our tree.GED"), text).unwrap();
         assert!(read("read_person", json!({"id": "Judith Marsh"})).1);
@@ -1110,42 +1107,13 @@ mod tests {
 
     /// Rose was born in 1985 and nothing says that she died
     #[test]
-    fn living_people_stay_hidden() {
-        let (dir, server) = server(false);
-        std::fs::write(
-            dir.path().join("sources/Rose Oakley, birth.md"),
-            "---\n---\nAbout [[Rose Oakley|our Rosie]].\n",
-        )
-        .unwrap();
-        let thomas = dir.path().join("people/Thomas Oakley (1921).md");
-        let text = std::fs::read_to_string(&thomas).unwrap() + "\nGrandfather of [[Rose Oakley|our Rosie]].\n";
-        std::fs::write(&thomas, text).unwrap();
-        let everything = [
-            call(&server, "find_people", json!({})),
-            call(&server, "find_people", json!({"words": "Rose"})),
-            call(&server, "check_tree", json!({})),
-            call(&server, "list_sources", json!({})),
-            call(&server, "next_people", json!({})),
-            call(&server, "read_person", json!({"id": "Martin Oakley"})),
-            call(&server, "read_person", json!({"id": "Rose Oakley"})),
-            call(&server, "read_person", json!({"id": "Thomas Oakley (1921)"})),
-        ];
-        for (text, _) in &everything {
-            let text = text.replace("\"Rose Oakley\"", ""); // what was asked for
-            assert!(!text.contains("Rose") && !text.contains("Rosie") && !text.contains("1985"), "{text}");
-        }
-        assert!(everything[7].0.contains("Thomas Oakley (1921)") && everything[7].0.contains("living-"));
-        let source = everything[3].0.split("[[source-").nth(1).unwrap().split("]]").next().unwrap();
-        let (text, ok) = call(&server, "read_source", json!({"id": format!("source-{source}")}));
-        assert!(ok && !text.contains("Ros"), "{text}");
-
-        let hidden = everything[0].0.lines().find(|line| line.starts_with("living-")).unwrap();
-        let shown = call(&server, "read_person", json!({"id": hidden}));
-        assert!(shown.1 && shown.0.contains("hidden"), "{}", shown.0);
-        let change = json!({"person": hidden, "facts": {"born": "1986"}, "reason": "x", "confidence": "likely"});
-        assert!(!call(&server, "propose", change).1);
-        let server = Server { living: true, ..server };
-        assert!(call(&server, "find_people", json!({"words": "Rose"})).0.contains("Rose Oakley"));
+    fn everyone_is_there() {
+        let (_dir, server) = server();
+        let (rose, found) = call(&server, "read_person", json!({"id": "Rose Oakley"}));
+        assert!(found && rose.contains("1985"), "{rose}");
+        assert!(call(&server, "find_people", json!({})).0.contains("[[Rose Oakley]]"));
+        let change = json!({"person": "Rose Oakley", "facts": {"born": "1986"}, "reason": "x", "confidence": "likely"});
+        assert!(call(&server, "propose", change).1);
     }
 
     fn source_of(tree: &Path) -> String {
@@ -1154,7 +1122,7 @@ mod tests {
 
     #[test]
     fn proposes_and_leaves_the_tree_alone() {
-        let (dir, server) = server(false);
+        let (dir, server) = server();
         let path = dir.path().join("people/Thomas Oakley (1921).md");
         let before = std::fs::read_to_string(&path).unwrap();
         let born = |facts: Value, more: Value| {
@@ -1197,7 +1165,7 @@ mod tests {
         assert!(first.contains("Vera Holt") && first.contains("propose the badge"), "{next}");
         assert!(ask("read_person", json!({"id": "Vera Holt"})).contains("propose the badge now"));
         let badge = json!({"person": "Vera Holt", "verify": true, "reason": "Her baptism", "confidence": "certain"});
-        assert!(proposal(&Reader::open(dir.path(), false).unwrap(), &badge).unwrap().verify);
+        assert!(proposal(&Reader::open(dir.path()).unwrap(), &badge).unwrap().verify);
         std::fs::write(&vera, as_it_was).unwrap();
         // someone who is verified: whether the badge stays has to be said
         let edith = dir.path().join("people/Edith Marsh.md");
@@ -1207,7 +1175,7 @@ mod tests {
         let change = |facts: Value, more: Value| {
             let mut input = json!({"person": "Edith Marsh", "facts": facts, "reason": "x", "confidence": "likely"});
             input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-            proposal(&Reader::open(dir.path(), false).unwrap(), &input)
+            proposal(&Reader::open(dir.path()).unwrap(), &input)
         };
         assert!(change(json!({"born": "1926"}), json!({})).unwrap_err().contains("is verified"));
         assert!(change(json!({"birthplace": "Hull", "died": "1997"}), json!({})).is_ok());
@@ -1271,7 +1239,7 @@ mod tests {
 
     #[test]
     fn searches_and_reads() {
-        let (dir, server) = server(false);
+        let (dir, server) = server();
         let tree = dir.path();
         assert!(call(&server, "list_resources", json!({})).0.contains("no resources"));
         let scan = web::tests::jpeg(300, 300);
@@ -1328,7 +1296,7 @@ mod tests {
         assert!(call(&server, "write_note", json!({"title": "Marsh", "text": "Not in Hull. See [[Rose Oakley]]."})).1);
         let titles = call(&server, "read_notes", json!({})).0;
         assert!(titles.ends_with(" Marsh"), "{titles}");
-        assert_eq!(call(&server, "read_notes", json!({"title": titles})).0, "Not in Hull. See (living person).");
+        assert_eq!(call(&server, "read_notes", json!({"title": titles})).0, "Not in Hull. See [[Rose Oakley]].");
         assert!(!call(&server, "read_notes", json!({"title": "../people/Edith Marsh"})).1);
     }
 }

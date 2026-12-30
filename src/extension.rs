@@ -37,12 +37,6 @@ fn manifest(program: &str, whose: &For) -> Value {
     } else {
         "linux"
     };
-    let living = json!({
-        "type": "boolean",
-        "title": "Show people who may be alive",
-        "description": "Without this, people who may be alive are hidden from the AI",
-        "default": false,
-    });
     // both can be installed at once, so their names differ
     let (name, title, about, more, args, settings) = match whose {
         For::Heartwood => (
@@ -50,8 +44,8 @@ fn manifest(program: &str, whose: &For) -> Value {
             "Heartwood",
             "Check and develop the family tree that is open in Heartwood",
             "The AI reads the tree and proposes changes. You accept or reject them in Heartwood.",
-            json!(["--mcp", "--living=${user_config.living}", NEWEST]),
-            json!({"living": living}),
+            json!(["--mcp", NEWEST]),
+            json!({}),
         ),
         For::Elsewhere(_) => (
             "heartwood-research",
@@ -59,7 +53,7 @@ fn manifest(program: &str, whose: &For) -> Value {
             "Research a family tree that you keep anywhere",
             "The AI learns how to verify people with records, reads old handwriting, registers and archives, and checks \
              trees that were exported as GEDCOM. You enter what you accept into your own tree.",
-            json!(["--mcp", "--documents=${user_config.documents}", "--living=${user_config.living}", NEWEST]),
+            json!(["--mcp", "--documents=${user_config.documents}", NEWEST]),
             json!({
                 "documents": {
                     "type": "directory",
@@ -67,7 +61,6 @@ fn manifest(program: &str, whose: &For) -> Value {
                     "description": "The AI may read the scans, books and GEDCOM files in this folder. It changes nothing there",
                     "required": false,
                 },
-                "living": living,
             }),
         ),
     };

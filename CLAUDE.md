@@ -37,7 +37,8 @@ cargo fmt && cargo clippy
   the tools that it lacks, so a new tool is in both unless it is named there. `skills/rules.md` is for both,
   `skills/project.md` and `skills/elsewhere.md` for one each.
   The steps for installing it are under Integrations in `src/preferences.rs`; one more app gets a line in `PROGRAMS`.
-- `src/living.rs` lists who is hidden from the AI and why.
+- `src/notice.rs` says once what an AI sees and where it goes. There is no choice in it: living people are treated like all
+  others, here and in the export.
 - `src/attach.rs` takes in the files and folders that the user gives to the AI.
 - `src/web.rs` fetches pages for the AI and keeps them: only from the sites under resources/, if there is a tree,
   and by their robots.txt. It also shows documents, with `src/convert.rs`, which turns web pages and office files into
@@ -64,7 +65,7 @@ between versions: read their source in `~/.cargo/registry/src` rather than guess
   Compare names with `project::key`: case and accents differ between systems.
 - Files may come from other people: pictures load only from inside the project, never from the internet.
 - An AI never writes to the tree by itself, except in `research/`: a change is a proposal that the user
-  accepts. Whatever reaches it goes through `research::Reader`, which hides living people.
+  accepts. Whatever it reads of a tree goes through `research::Reader`.
 - Heartwood starts no AI and knows no accounts or keys. Names, logos and mascots of AI apps may not be used as ours.
 - Windows is the main platform. Its release build needs Windows (`fxc.exe` compiles GPUI's shaders); elsewhere only
   `cargo check --target x86_64-pc-windows-gnu` works. `.github/workflows/release.yml`, started by hand, tests and

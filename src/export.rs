@@ -6,7 +6,7 @@ use crate::describe::Describer;
 use crate::gedcom::{self, Gedcom, Node, clean, new_id};
 use crate::import::{self, IMPORTED};
 use crate::project::{self, ABOUT, Document, PEOPLE, PERSON_TEXTS, Project, SOURCE_TEXTS, SOURCES};
-use crate::{dates, note, research};
+use crate::{dates, note};
 use regex::{Captures, Regex};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -23,7 +23,6 @@ pub struct Choices {
     pub archive: bool,
     /// Pictures and documents too
     pub media: bool,
-    pub hide_living: bool,
 }
 
 #[derive(Debug)]
@@ -36,7 +35,7 @@ pub struct Done {
 
 /// Writes a new file or folder, named after the tree, into a folder
 pub fn export(dir: &Path, folder: &Path, choices: Choices) -> Result<Done, String> {
-    let (records, incomplete) = tree(dir, choices.hide_living)?;
+    let (records, incomplete) = tree(dir)?;
     let mut media = Vec::new();
     if choices.media {
         records.iter().for_each(|r| files(r, &mut media));
@@ -75,68 +74,6 @@ fn copy(dir: &Path, to: &Path, media: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// Whoever may be alive stays as "Living", so that the others stay connected. Nothing else about them does.
-fn hide_living(records: &mut Vec<Node>, people: &[(String, project::Person)]) {
-    fn pointers(n: &Node, out: &mut HashSet<String>) {
-        out.extend(n.ptr.clone());
-        n.children.iter().for_each(|c| pointers(c, out));
-    }
-    fn clear(n: &mut Node, names: &[String]) {
-        let hide = |text: &str| research::without_names(text, names.iter().map(String::as_str));
-        if n.file.as_ref().is_some_and(|file| hide(file) != *file) {
-            n.file = None;
-        }
-        n.value = n.value.take().map(|value| hide(&value));
-        n.children.iter_mut().for_each(|c| clear(c, names));
-    }
-    let ids: HashSet<&str> = people.iter().map(|(id, _)| id.as_str()).collect();
-    let names: Vec<String> = people
-        .iter()
-        .flat_map(|(_, p)| {
-            let given = p.name.rsplit_once(' ').map_or("", |(given, _)| given);
-            let married = p.married_name.as_ref().map(|married| format!("{given} {married}"));
-            [Some(p.id.clone()), Some(p.name.clone()), married].into_iter().flatten()
-        })
-        .collect();
-    let mut used = HashSet::new();
-    records.iter().for_each(|r| pointers(r, &mut used));
-    for r in records.iter_mut() {
-        let is_hidden = |id: &Option<String>| id.as_deref().is_some_and(|id| ids.contains(id));
-        let bare = |tags: &[&str], r: &mut Node| {
-            r.children.retain(|c| tags.contains(&c.tag.as_str()));
-            r.children.iter_mut().for_each(|c| c.children.clear());
-        };
-        match r.tag.as_str() {
-            "INDI" if is_hidden(&r.xref) => {
-                bare(&["SEX", "FAMS", "FAMC"], r);
-                r.children.insert(0, Node::new("NAME", "Living"));
-            }
-            "FAM" if r.children.iter().any(|c| ["HUSB", "WIFE"].contains(&c.tag.as_str()) && is_hidden(&c.ptr)) => {
-                bare(&MEMBERS, r);
-            }
-            // who made the file, and what it was called
-            "SUBM" => r.children = vec![Node::new("NAME", "Unknown")],
-            "HEAD" => r.children.retain(|c| !(c.tag == "FILE" || c.tag.starts_with('_'))),
-            _ => {}
-        }
-        clear(r, &names);
-    }
-    // pictures, notes and sources that only they had
-    loop {
-        let mut left = HashSet::new();
-        records.iter().for_each(|r| pointers(r, &mut left));
-        let before = records.len();
-        records.retain(|r| {
-            r.xref
-                .as_ref()
-                .is_none_or(|id| ["INDI", "FAM"].contains(&r.tag.as_str()) || left.contains(id) || !used.contains(id))
-        });
-        if records.len() == before {
-            return;
-        }
-    }
-}
-
 fn files<'a>(n: &'a Node, out: &mut Vec<&'a str>) {
     out.extend(n.file.as_deref());
     n.children.iter().for_each(|c| files(c, out));
@@ -158,7 +95,7 @@ fn pack(dir: &Path, text: &str, media: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 /// The records of a tree. True if the imported file is missing though there was one.
-fn tree(dir: &Path, without_living: bool) -> Result<(Vec<Node>, bool), String> {
+fn tree(dir: &Path) -> Result<(Vec<Node>, bool), String> {
     let project = project::open(dir)?;
     let (people, sources) = (project::documents(dir, PEOPLE)?, project::documents(dir, SOURCES)?);
     if people.len() != project.people.len() {
@@ -177,13 +114,6 @@ fn tree(dir: &Path, without_living: bool) -> Result<(Vec<Node>, bool), String> {
     }
     export.sources(&sources);
     export.texts(&project, &people, &sources);
-    if without_living {
-        let living: HashSet<&str> =
-            research::may_be_alive(&project.people).iter().map(|(p, _)| p.id.as_str()).collect();
-        let people = export.people.iter().cloned().zip(project.people.iter().cloned());
-        let living: Vec<_> = people.filter(|(_, p)| living.contains(p.id.as_str())).collect();
-        hide_living(&mut export.records, &living);
-    }
     Ok((export.records, incomplete))
 }
 
@@ -780,7 +710,7 @@ fn plain(text: &str, names: &HashMap<String, &str>) -> String {
 mod tests {
     use super::*;
 
-    const PLAIN: Choices = Choices { archive: false, media: false, hide_living: false };
+    const PLAIN: Choices = Choices { archive: false, media: false };
 
     fn data(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
@@ -1051,7 +981,7 @@ mod tests {
 
         // an archive takes the picture along
         let out = tempfile::tempdir().unwrap();
-        let archive = export(dir, out.path(), Choices { archive: true, media: true, ..PLAIN }).unwrap().path;
+        let archive = export(dir, out.path(), Choices { archive: true, media: true }).unwrap().path;
         let again = Tree::new(&archive);
         assert_eq!(fs::read(again.0.path().join("media/page 1.jpg")).unwrap(), b"picture");
         assert!(
@@ -1123,36 +1053,5 @@ mod tests {
         assert!(fs::read_to_string(folder.join(format!("{name}.ged"))).unwrap().contains("FILE media/a 1.jpg"));
         assert_eq!(fs::read(folder.join("media/a 1.jpg")).unwrap(), b"picture");
         assert_eq!(export(Choices { media: true, ..PLAIN }), out.path().join(format!("{name} 2")));
-    }
-
-    #[test]
-    fn living_people_are_hidden() {
-        let tree = Tree::new(&data("oakley.ged"));
-        let dir = tree.0.path();
-        fs::create_dir(dir.join("media")).unwrap();
-        fs::write(dir.join("media/face.jpg"), "picture").unwrap();
-        let rose = project::file(dir, PEOPLE, "Rose Oakley").unwrap();
-        project::save(&rose, &vec![("photo", Some("media/face.jpg".into()))], Some("Likes tea")).unwrap();
-        tree.edit(
-            "people/Thomas Oakley (1921).md",
-            "Remembered",
-            "His granddaughter [[Rose Oakley]] wrote this.\n\nRemembered",
-        );
-        let out = tempfile::tempdir().unwrap();
-        let all = Choices { media: true, hide_living: true, archive: false };
-        let path = export(dir, out.path(), all).unwrap().path;
-        assert!(path.is_file(), "the only picture shows someone who is hidden");
-        let text = fs::read_to_string(&path).unwrap();
-        for hidden in ["Rose", "Leeds", "1985", "Likes tea", "face.jpg", "Žukas"] {
-            assert!(!text.contains(hidden), "{hidden}\n{text}");
-        }
-        assert!(text.contains("granddaughter (living person) wrote") && text.contains("2 DATE 2 FEB 1921"), "{text}");
-        assert!(text.contains("York parish registers"), "the source of someone who died");
-        // nobody is missing and the families are the same
-        let (gone, new) = compare(&tree.export(), &gedcom::parse_tree(&text));
-        assert!(
-            !gone.iter().chain(&new).any(|line| ["/HUSB @", "/WIFE @", "/CHIL @"].iter().any(|tag| line.contains(tag)))
-        );
-        assert_eq!(gedcom::parse(&text).persons.len(), 17);
     }
 }

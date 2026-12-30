@@ -18,10 +18,10 @@ mod gedcom;
 mod import;
 mod kin;
 mod layout;
-mod living;
 mod log;
 mod mcp;
 mod note;
+mod notice;
 mod overview;
 mod parts;
 mod pdf;
@@ -73,16 +73,13 @@ fn main() {
         // a folder is a tree for good. "${" begins the name of a setting that was left empty.
         let tree = options.first().is_some_and(|first| !first.to_string_lossy().starts_with(['-', '$']));
         let tree = tree.then(|| options.remove(0).into());
-        let has = |name: &str| options.iter().any(|option| option == name);
-        // the extension writes what was chosen behind an equals sign
-        let living = has("--living") || has("--living=true");
         // the AI works on a tree that is kept elsewhere
         if let Some(folder) = options.iter().find_map(|option| option.to_str()?.strip_prefix("--documents=")) {
             // a setting that was left empty comes as its name
             let folder = Some(folder).filter(|folder| !folder.is_empty() && !folder.starts_with("${"));
-            return mcp::serve_elsewhere(folder.map(Into::into), living);
+            return mcp::serve_elsewhere(folder.map(Into::into));
         }
-        return mcp::serve(tree, living);
+        return mcp::serve(tree);
     }
     settings::note_program();
     let _open = settings::keep_open();

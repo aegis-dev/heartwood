@@ -54,9 +54,7 @@ that file there.
   text as a note beside it.
 - With pictures and documents, a `.ged` file comes in a folder together with them. A `.gdz` file has them inside, but few
   programs read it.
-- "Hide people who may be alive" is for sharing a tree. Each of them stays in it as "Living", without dates, notes or
-  pictures, and their full names are taken out of the texts about others. A nickname in a text can remain, so read the file
-  before you publish it.
+- Everyone is in it, living people included. Think of that before you give the file to others or publish it.
 - `resources/`, `research/` and `.trash/` stay out.
 - For a tree that was imported before Heartwood could export, put the original file into the project as `Imported.ged`.
   This works as long as you have not renamed the files of people and sources.
@@ -119,10 +117,10 @@ What you can ask for:
 
 Living people:
 
-- What an AI reads is sent to the company that runs it. People who may be alive are hidden: no death, and born less than
-  110 years ago or at an unknown time. The AI sees neither their names nor their files. The dates of relatives count too: the
-  husband of someone who died in 1910 is not alive. Nicknames in the notes of others are not recognised.
-- "Needs you" says how many are hidden. "See who" tells why, and there you say that someone has died or show them to the AI.
+- An AI that you connect sees everyone in the tree, living people included, and may look up personal information about them
+  during the research. What it reads is sent to the company that runs it. Heartwood says so once, when you first open the
+  view Research or "Integrations". If you do not want that, do not connect one.
+- It begins with those born more than a hundred years ago, because later records are mostly closed.
 
 Websites:
 
@@ -187,8 +185,7 @@ claude mcp add --scope user heartwood-research -- path/to/heartwood --mcp --docu
 - The folder is for scans, books, saved web pages and exported trees. Heartwood's tools read what is in it and nothing else on
   the computer, and change nothing there.
 - Export the tree as GEDCOM (`.ged` or `.gdz`) into that folder, and the AI can search it, check it for mistakes and see
-  whom to verify next. People who may be alive are hidden in it, unless you switch that off in the extension or add
-  `--living`. In other files of the folder nothing is hidden.
+  whom to verify next.
 - The AI tells you what to change, with the evidence, and you enter it into your tree. MyHeritage and Geni forbid AI in
   an account, your own included, so it does not open them. On MyHeritage the export is under "Family tree", "Manage
   Trees".

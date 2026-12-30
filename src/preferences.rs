@@ -1,6 +1,7 @@
 //! The Preferences popup. Everything that can be set belongs here, and takes effect at once.
 
 use crate::extension::{self, For, Setup};
+use crate::notice::notice;
 use crate::parts::{heading, row, small};
 use crate::settings::{self, Mode, Settings};
 use crate::theme::{self, THEMES};
@@ -289,6 +290,11 @@ impl Preferences {
     fn integrations(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let about = "Heartwood gives your AI app its tools: a way of verifying people, a reader for old handwriting and \
                      scanned books, and the research so far. You see each request in the view Research.";
+        let about = div().text_color(cx.theme().muted_foreground).child(about);
+        let page = div().v_flex().items_start().gap_4().child(about);
+        if !cx.global::<Settings>().told_about_ai {
+            return page.child(notice(false, cx));
+        }
         let programs = PROGRAMS.map(|(program, name)| Button::new(name).label(name).selected(self.program == program));
         let programs = ButtonGroup::new("program").children(programs);
         let programs = programs.on_click(cx.listener(|view, chosen: &Vec<usize>, _, cx| {
@@ -314,8 +320,7 @@ impl Preferences {
                 steps.child(step(3, FIRST_WORDS, cx)).into_any_element()
             }
         };
-        let about = div().text_color(cx.theme().muted_foreground).child(about);
-        div().v_flex().items_start().gap_4().child(about).child(programs).child(steps)
+        page.child(programs).child(steps)
     }
 
     fn claude_steps(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

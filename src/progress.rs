@@ -15,8 +15,6 @@ pub enum Stage {
     Verified,
     /// There is something for the user to decide or answer
     Waiting,
-    /// May be alive, so hidden from the AI
-    Hidden,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,7 +51,6 @@ impl Progress {
             Stage::Waiting if self.proposals == 0 => count(self.questions, "question"),
             Stage::Waiting if self.questions == 0 => count(self.proposals, "proposal"),
             Stage::Waiting => format!("{} to decide", self.proposals + self.questions),
-            Stage::Hidden => "May be alive".into(),
         }
     }
 }
@@ -77,13 +74,12 @@ pub fn last_day(logs: &[Log]) -> String {
 }
 
 /// One for each person of the project
-pub fn all(project: &Project, proposals: &[Proposal], hidden: &[bool]) -> Vec<Progress> {
+pub fn all(project: &Project, proposals: &[Proposal]) -> Vec<Progress> {
     let mut all: Vec<Progress> = Vec::new();
-    for (p, hidden) in project.people.iter().zip(hidden) {
+    for p in &project.people {
         let proven = if p.verified { [true; 3] } else { p.proven };
         let stage = match proven {
             _ if p.verified => Stage::Verified,
-            _ if *hidden => Stage::Hidden,
             [false, false, false] => Stage::New,
             _ => Stage::Partly,
         };
@@ -116,7 +112,6 @@ fn stages() {
         Person { verified: true, ..person("Verified") },
         person("Child"),
         person("Asked"),
-        person("Hidden"),
         person("Searched"),
         Person { proven: [true; 3], ..person("Ready") },
     ];
@@ -128,22 +123,14 @@ fn stages() {
         people,
         sources: Vec::new(),
         resources: Vec::new(),
-        logs: vec![asked, log(6), log(2)],
+        logs: vec![asked, log(5), log(2)],
         problems: Vec::new(),
     };
     let parent = Proposal { children: vec!["Child".into()], ..Default::default() };
     let decided = Proposal { person: "New".into(), state: State::Rejected, ..Default::default() };
-    let all = all(&project, &[parent, decided], &[false, false, false, false, false, true, false, false]);
+    let all = all(&project, &[parent, decided]);
     let captions: Vec<String> = all.iter().map(Progress::caption).collect();
-    let expected = [
-        "Not researched",
-        "No proof: birth",
-        "Verified",
-        "1 proposal",
-        "1 question",
-        "May be alive",
-        "1 search",
-        "Ready to verify",
-    ];
+    let expected =
+        ["Not researched", "No proof: birth", "Verified", "1 proposal", "1 question", "1 search", "Ready to verify"];
     assert_eq!(captions, expected);
 }

@@ -4,7 +4,6 @@ use crate::app::{App, Outcome};
 use crate::dates::readable;
 use crate::parts::{card, small};
 use crate::proposals::{self, Proposal, State};
-use crate::research::with_living;
 use crate::tree::display_name;
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
@@ -155,7 +154,7 @@ impl App {
             }
             _ => None,
         };
-        let reason = with_living(&p.reason, self.people()).replace("[[", "").replace("]]", "");
+        let reason = p.reason.replace("[[", "").replace("]]", "");
         card(cx)
             .p_3()
             .when(decided, |card| card.opacity(0.75))

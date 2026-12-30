@@ -23,6 +23,8 @@ pub struct Settings {
     pub light: String,
     pub dark: String,
     pub font: String,
+    /// Has the user seen what an AI learns about the people in the trees?
+    pub told_about_ai: bool,
 }
 
 impl Global for Settings {}
@@ -35,6 +37,7 @@ impl Default for Settings {
             light: "Heartwood Light".into(),
             dark: "Heartwood Dark".into(),
             font: "Source Sans 3".into(),
+            told_about_ai: false,
         }
     }
 }

@@ -10,7 +10,6 @@ use crate::person::PANEL_WIDTH;
 use crate::progress::{self, Progress, Stage};
 use crate::project::{self, Person, Project};
 use crate::proposals::{self, Proposal, State};
-use crate::research::{self, with_living};
 use crate::settings;
 use crate::tree::{Go, display_name, years};
 use crate::{preferences, web};
@@ -38,13 +37,12 @@ const LISTED: usize = 200;
 /// Someone whom the AI asked about this long ago is marked in the tree, in milliseconds
 const BUSY: u64 = 90_000;
 
-const STAGES: [(Stage, &str); 6] = [
+const STAGES: [(Stage, &str); 5] = [
     (Stage::Waiting, "Needs you"),
     (Stage::Verified, "Verified"),
     (Stage::Partly, "Partly proven"),
     (Stage::Searched, "Searched"),
     (Stage::New, "Not researched"),
-    (Stage::Hidden, "May be alive"),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -58,8 +56,6 @@ pub enum Tab {
 pub struct Research {
     pub tab: Tab,
     pub proposals: Vec<Proposal>,
-    /// Who may be alive, but is shown to the AI
-    shown: Vec<String>,
     /// One for each person of the project
     pub progress: Vec<Progress>,
     calls: Vec<Call>,
@@ -84,7 +80,7 @@ pub fn color(stage: Stage, cx: &Cx) -> Hsla {
         Stage::Verified => theme.success,
         Stage::Partly => theme.blue,
         Stage::Searched => theme.cyan,
-        Stage::New | Stage::Hidden => theme.muted_foreground.opacity(0.55),
+        Stage::New => theme.muted_foreground.opacity(0.55),
     }
 }
 
@@ -118,7 +114,6 @@ impl Research {
         Research {
             tab: Tab::Todo,
             proposals: Vec::new(),
-            shown: Vec::new(),
             progress: Vec::new(),
             calls: Vec::new(),
             open_call: None,
@@ -133,7 +128,6 @@ impl Research {
 
     /// Another tree was opened
     pub fn open(&mut self, tree: &Path) {
-        self.shown = research::shown(tree);
         (self.tab, self.open_call, self.answering, self.seen) = (Tab::Todo, None, None, None);
         self.calls = activity::list(tree, LISTED);
     }
@@ -141,12 +135,7 @@ impl Research {
     /// After the files were read
     pub fn measure(&mut self, project: &Project) {
         self.proposals = proposals::list(&project.path);
-        let hidden = research::hidden(&project.people, &self.shown);
-        self.progress = progress::all(project, &self.proposals, &hidden);
-    }
-
-    pub fn hidden(&self) -> usize {
-        self.progress.iter().filter(|now| now.stage == Stage::Hidden).count()
+        self.progress = progress::all(project, &self.proposals);
     }
 
     pub fn marks(&self, people: &[Person]) -> Vec<Mark> {
@@ -211,19 +200,6 @@ impl App {
     fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.research.tab = tab;
         cx.notify();
-    }
-
-    pub fn is_shown(&self, id: &str) -> bool {
-        self.research.shown.iter().any(|shown| shown == id)
-    }
-
-    pub fn show_to_ai(&mut self, id: &str, show: bool) -> Outcome {
-        self.research.shown.retain(|shown| shown != id);
-        if show {
-            self.research.shown.push(id.into());
-        }
-        research::set_shown(&self.dir(), &self.research.shown)?;
-        self.reload()
     }
 
     fn mark_verified(&mut self, id: &str) -> Outcome {
@@ -461,13 +437,6 @@ impl App {
         let part = |name: &'static str, cards: Vec<AnyElement>| {
             (!cards.is_empty()).then(|| div().v_flex().gap_2().child(heading(name)).children(cards))
         };
-        let hidden = self.research.hidden();
-        let hidden = (hidden > 0).then(|| {
-            let text = format!("{} may be alive and hidden from the AI.", count(hidden, "person", "people"));
-            let see = Button::new("hidden").small().label("See who").tooltip("See who and why");
-            let see = see.on_click(cx.listener(|app, _, window, cx| app.show_hidden(None, window, cx)));
-            div().h_flex().gap_2().child(small(text, cx).flex_1().min_w_0()).child(see)
-        });
         let attach = [("attach-files", "Files", false), ("attach-folder", "A folder", true)];
         let attach = attach.map(|(id, label, folder)| {
             let button = Button::new(id).small().label(label).disabled(self.research.copying);
@@ -485,16 +454,7 @@ impl App {
             .children(nothing)
             .children(part("Questions", questions))
             .children(part("Proposals", waiting))
-            .child(
-                div()
-                    .v_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(attach)
-                    .children(hidden),
-            )
+            .child(div().v_flex().gap_2().pt_2().border_t_1().border_color(cx.theme().border).child(attach))
             .children(part("Decided", decided))
     }
 
@@ -591,9 +551,9 @@ impl App {
             .into_any_element()
     }
 
-    /// A text of the AI's without the signs of links, and with the names that were hidden from it
+    /// A text of the AI's without the signs of links
     fn for_user(&self, text: &str) -> String {
-        with_living(text, self.people()).replace("[[", "").replace("]]", "")
+        text.replace("[[", "").replace("]]", "")
     }
 
     fn question(&self, log: &Log, question: &Question, named: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -625,11 +585,7 @@ impl App {
         card(cx)
             .p_3()
             .when(named, |card| card.child(self.link_to(log, cx)))
-            .child(self.show_note(
-                format!("question {} {}", key.0, key.1),
-                &with_living(&question.text, self.people()),
-                cx,
-            ))
+            .child(self.show_note(format!("question {} {}", key.0, key.1), &question.text, cx))
             .child(below)
             .into_any_element()
     }
@@ -718,14 +674,13 @@ impl App {
                     .child(div().p_2().rounded_md().bg(accent.opacity(0.35)).text_size(px(12.5)).children(lines))
             };
             let asked = serde_json::to_string_pretty(&call.input).unwrap_or_default();
-            let asked =
-                block(format!("{} asked: {}", app_name(&call.by), call.tool), with_living(&asked, self.people()));
+            let asked = block(format!("{} asked: {}", app_name(&call.by), call.tool), asked);
             let answer = call.answer.as_ref().map(|answer| {
                 let pictures = match answer.pictures {
                     0 => String::new(),
                     n => format!(" with {}", count(n, "picture", "pictures")),
                 };
-                block(format!("Heartwood answered{pictures}"), with_living(&answer.text, self.people()))
+                block(format!("Heartwood answered{pictures}"), answer.text.clone())
             });
             div().v_flex().gap_2().px_2().pb_3().child(asked).children(answer)
         });
@@ -761,14 +716,6 @@ impl App {
                 app.report(outcome, window, cx);
             }))
         });
-        let hidden = (now.stage == Stage::Hidden).then(|| {
-            let id = p.id.clone();
-            let see = Button::new("see-hidden").small().label("Change this");
-            let see =
-                see.on_click(cx.listener(move |app, _, window, cx| app.show_hidden(Some(id.clone()), window, cx)));
-            let text = "May be alive, so the AI does not see this person.";
-            div().h_flex().gap_2().child(small(text, cx).flex_1().min_w_0()).child(see)
-        });
         let about = |p: &&Proposal| progress::about(p, self.people()).contains(&i);
         let (waiting, decided): (Vec<_>, Vec<_>) =
             self.research.proposals.iter().filter(about).partition(|p| p.state == State::Waiting);
@@ -789,10 +736,10 @@ impl App {
             parts.push(part("Questions", questions.collect()));
             let next = Some(self.for_user(&log.next)).filter(|next| !next.is_empty());
             parts.push(part("Next step", next.map(|next| div().child(next).into_any_element()).into_iter().collect()));
-            let notes = log.notes.iter().enumerate().map(|(n, note)| {
-                let text = with_living(note, self.people());
-                self.show_note(format!("research note {} {n}", log.id), &text, cx).into_any_element()
-            });
+            let notes =
+                log.notes.iter().enumerate().map(|(n, note)| {
+                    self.show_note(format!("research note {} {n}", log.id), note, cx).into_any_element()
+                });
             parts.push(part("Notes of the AI", notes.collect()));
             let searched = log.searched.iter().enumerate().map(|(n, s)| self.search(n, s, None, cx));
             parts.push(part("Searched", searched.collect()));
@@ -804,7 +751,6 @@ impl App {
             .child(div().v_flex().gap_1().child(title(name)).child(small(years(p), cx)))
             .child(div().flex().flex_wrap().gap_2().children(verify).child(words).child(open))
             .child(div().v_flex().gap_1().children(facts))
-            .children(hidden)
             .children(parts.into_iter().flatten())
     }
 
@@ -1014,23 +960,20 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn say_who_has_died(cx: &mut TestAppContext) {
+    async fn told_once_what_the_ai_sees(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let tree = dir.path();
-        import::import(tree, Path::new(FAMILY)).unwrap();
-        let mut test = Test::start(tree, cx).await;
-        let app = test.app.clone();
+        import::import(dir.path(), Path::new(FAMILY)).unwrap();
+        let mut test = Test::start(dir.path(), cx).await;
+        test.act(|_, cx| settings::change(cx, |settings| settings.told_about_ai = false));
+        test.act(preferences::open_integrations);
+        test.act(|window, _| assert!(window.try_find("save-extension").is_none(), "the notice comes first"));
+        test.act(|window, cx| window.press("escape", cx));
         test.act(|window, cx| window.click("Research", cx));
-        test.act(|window, cx| app.update(cx, |app, cx| app.show_hidden(Some("Rose Oakley".into()), window, cx)));
-        let before = app.read_with(&test.cx, |app, _| app.research.hidden());
-        test.act(|window, cx| window.click("show Rose Oakley", cx));
-        assert_eq!(app.read_with(&test.cx, |app, _| app.research.hidden()), before - 1);
-        assert_eq!(research::shown(tree), ["Rose Oakley"]);
-        let rose = tree.join("people/Rose Oakley.md");
-        let text = fs::read_to_string(&rose).unwrap();
-        test.act(|window, cx| window.click("died Rose Oakley", cx));
-        assert!(fs::read_to_string(&rose).unwrap().contains("deceased: true\n"));
-        test.act(|window, cx| window.click("died Rose Oakley", cx)); // undo
-        assert_eq!(fs::read_to_string(&rose).unwrap(), text);
+        test.act(|window, cx| window.click("continue", cx));
+        test.act(|window, cx| window.click("Tree", cx));
+        test.act(|window, cx| window.click("Research", cx));
+        test.act(|window, _| assert!(window.try_find("continue").is_none(), "only once"));
+        test.act(preferences::open_integrations);
+        test.act(|window, _| window.find("save-extension"));
     }
 }
