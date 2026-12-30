@@ -335,7 +335,8 @@ impl Preferences {
         let first = "Save the extension that fits, where you find it again, such as on the desktop.";
         let help = "If the window closes and nothing is installed, some versions of the Claude app are at fault. Rename the \
                     file so that it ends in .zip, extract it, and choose that folder with Install Unpacked Extension. \
-                    You install it once: after an update, start Heartwood, then quit the Claude app and start it again.";
+                    You install it once: after an update, only quit the Claude app and start it again. If you move Heartwood, \
+                    open it once.";
         let help = small(help, cx).pt_1();
         let rest: Vec<_> = (2..).zip(CLAUDE_STEPS).map(|(number, text)| step(number, text, cx)).collect();
         let steps = div().w_full().v_flex().gap_3().child(step(1, first, cx)).child(choices);

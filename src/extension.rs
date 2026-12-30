@@ -1,13 +1,10 @@
-//! How AI apps are told to start this program: an extension for the Claude desktop app, which is a zip file with the
-//! program and a description of it, and a text to paste for other apps.
+//! How AI apps are told to start this program: an extension for the Claude desktop app, which is a zip file with a
+//! description and a script that starts the Heartwood on the computer, and a text to paste for other apps.
 
-use crate::settings::{self, Program};
 use serde_json::{Value, json};
-use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -32,14 +29,13 @@ impl For {
 /// The logo, for the lists of the AI apps
 pub const ICON: &[u8] = include_bytes!("../icons/icon.png");
 
-fn manifest(program: &str, whose: &For) -> Value {
-    let platform = if cfg!(windows) {
-        "win32"
-    } else if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
-    };
+/// The Claude app has the Node.js that runs it
+const SCRIPT: &str = include_str!("extension.js");
+const SCRIPT_FILE: &str = "server/index.js";
+
+fn manifest(whose: &For) -> Value {
+    // the app takes the first argument for the script
+    let script = format!("${{__dirname}}/{SCRIPT_FILE}");
     // both can be installed at once, so their names differ
     let (name, title, about, more, args, settings) = match whose {
         For::Heartwood => (
@@ -47,7 +43,7 @@ fn manifest(program: &str, whose: &For) -> Value {
             "Heartwood",
             "Check and develop the family tree that is open in Heartwood",
             "The AI reads the tree and proposes changes. You accept or reject them in Heartwood.",
-            json!(["--mcp", NEWEST]),
+            json!([script]),
             json!({}),
         ),
         For::Elsewhere(_) => (
@@ -56,7 +52,7 @@ fn manifest(program: &str, whose: &For) -> Value {
             "Research a family tree that you keep anywhere",
             "The AI learns how to verify people with records, reads old handwriting, registers and archives, and checks \
              trees that were exported as GEDCOM. You enter what you accept into your own tree.",
-            json!(["--mcp", "--documents=${user_config.documents}", NEWEST]),
+            json!([script, "--documents=${user_config.documents}"]),
             json!({
                 "documents": {
                     "type": "directory",
@@ -77,34 +73,15 @@ fn manifest(program: &str, whose: &For) -> Value {
         "icon": "icon.png",
         "author": {"name": "Heartwood"},
         "server": {
-            "type": "binary",
-            "entry_point": program,
-            "mcp_config": {"command": format!("${{__dirname}}/{program}"), "args": args},
+            "type": "node",
+            "entry_point": SCRIPT_FILE,
+            "mcp_config": {"command": "node", "args": args},
         },
         "user_config": settings,
         "tools_generated": true,
         "prompts_generated": true,
-        "compatibility": {"platforms": [platform]},
+        "compatibility": {"platforms": ["win32", "darwin", "linux"]},
     })
-}
-
-/// The program inside the extension is started with this: it lets the Heartwood that the user opened last do the work,
-/// which is newer after an update
-pub const NEWEST: &str = "--newest";
-
-/// Is there one that is not older than this program?
-fn newer(noted: Option<Program>, own: &Path) -> Option<PathBuf> {
-    let noted = noted.filter(|noted| noted.built >= settings::built() && noted.path.is_file())?;
-    let same = noted.path.canonicalize().ok() == own.canonicalize().ok();
-    (!same).then_some(noted.path)
-}
-
-/// Speaks to the AI app in place of this program until the app is done. False if this one has to do it.
-pub fn hand_over(arguments: &[OsString]) -> bool {
-    let program = own().ok().and_then(|own| newer(settings::noted_program(), &own));
-    // input and output go straight to the other one
-    let started = program.and_then(|program| Command::new(program).arg("--mcp").args(arguments).spawn().ok());
-    started.is_some_and(|mut program| program.wait().is_ok())
 }
 
 fn own() -> Result<PathBuf, String> {
@@ -156,22 +133,17 @@ fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', quote))
 }
 
-/// Writes the extension with the program that is running
+/// Writes the extension
 pub fn save(to: &Path, whose: &For) -> Result<(), String> {
-    pack(&own()?, to, whose)
-}
-
-fn pack(own: &Path, to: &Path, whose: &For) -> Result<(), String> {
-    let program = format!("server/heartwood{}", std::env::consts::EXE_SUFFIX);
     let write = || -> Result<(), Box<dyn std::error::Error>> {
-        let mut own = BufReader::new(File::open(own)?);
         let mut zip = ZipWriter::new(File::create(to)?);
-        zip.start_file("manifest.json", SimpleFileOptions::default())?;
-        zip.write_all(serde_json::to_string_pretty(&manifest(&program, whose))?.as_bytes())?;
-        zip.start_file("icon.png", SimpleFileOptions::default())?;
-        zip.write_all(ICON)?;
-        zip.start_file(program.as_str(), SimpleFileOptions::default().unix_permissions(0o755))?;
-        std::io::copy(&mut own, &mut zip)?;
+        let manifest = serde_json::to_string_pretty(&manifest(whose))?;
+        for (name, content) in
+            [("manifest.json", manifest.as_bytes()), ("icon.png", ICON), (SCRIPT_FILE, SCRIPT.as_bytes())]
+        {
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(content)?;
+        }
         zip.finish()?;
         Ok(())
     };
@@ -179,39 +151,23 @@ fn pack(own: &Path, to: &Path, whose: &For) -> Result<(), String> {
 }
 
 #[test]
-fn holds_the_program() {
+fn holds_a_script() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("a.mcpb");
-    let own = dir.path().join("own");
-    std::fs::write(&own, "program").unwrap();
-    pack(&own, &file, &For::Heartwood).unwrap();
+    save(&file, &For::Heartwood).unwrap();
     let mut zip = zip::ZipArchive::new(File::open(file).unwrap()).unwrap();
     let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
     assert!(manifest["user_config"]["tree"].is_null(), "it follows the window");
     let mut icon = Vec::new();
     std::io::copy(&mut zip.by_name(manifest["icon"].as_str().unwrap()).unwrap(), &mut icon).unwrap();
     assert!(icon == ICON && image::load_from_memory(&icon).is_ok());
-    let program = manifest["server"]["entry_point"].as_str().unwrap();
-    assert_eq!(std::io::read_to_string(zip.by_name(program).unwrap()).unwrap(), "program");
-}
-
-#[test]
-fn lets_the_newest_work() {
-    let dir = tempfile::tempdir().unwrap();
-    let [own, other] = ["own", "other"].map(|name| dir.path().join(name));
-    std::fs::write(&own, "").unwrap();
-    let noted = |path: &Path, built: u64| Some(Program { path: path.into(), built });
-    let now = settings::built();
-    assert!(newer(noted(&other, now), &own).is_none(), "it is gone");
-    std::fs::write(&other, "").unwrap();
-    assert_eq!(newer(noted(&other, now), &own), Some(other.clone()));
-    assert!(newer(noted(&other, now - 1), &own).is_none(), "it is older");
-    assert!(newer(noted(&own, now), &own).is_none() && newer(None, &own).is_none());
+    let script = manifest["server"]["entry_point"].as_str().unwrap();
+    assert_eq!(std::io::read_to_string(zip.by_name(script).unwrap()).unwrap(), SCRIPT);
 }
 
 #[test]
 fn needs_no_tree() {
-    let manifest = manifest("heartwood", &For::Elsewhere(None));
+    let manifest = manifest(&For::Elsewhere(None));
     assert_eq!(manifest["server"]["mcp_config"]["args"][1], "--documents=${user_config.documents}");
     let elsewhere = For::Elsewhere(Some("/scans".into()));
     assert!(setup(Setup::Json, &elsewhere).unwrap().contains("--documents=/scans"));
