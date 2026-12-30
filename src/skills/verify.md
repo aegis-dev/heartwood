@@ -1,7 +1,9 @@
 How to verify one person:
 
-1. Read the person, their closest relatives and the sources that are cited already.
-2. Choose resources by place, time and kind of record. Go from an index to the page of the right year. Pages come slowly
+1. Read the person, their closest relatives and the sources that are cited already. If these prove the name, the birth and
+   the parents, propose the badge now. You are done, and need no further search.
+2. Look only for what is still missing: first the birth or baptism, which usually names the parents, then the marriage.
+   Choose resources by place, time and kind of record. Go from an index to the page of the right year. Pages come slowly
    on purpose, so think before you open one.
 3. Compare every claim with the record: name, dates, places, parents, partner. Where records differ, the one written
    closer to the event is more reliable.

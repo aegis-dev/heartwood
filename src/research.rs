@@ -242,6 +242,7 @@ impl Reader {
         let last = progress::last_day(&self.project.logs);
         let rank = |i: usize| match (progress::log_of(&self.project, i), &progress[i]) {
             (Some(log), _) if log.answered => 0,
+            (_, now) if now.is_ready() => 0,
             (_, now) if now.stage == Stage::Waiting => 2,
             (Some(log), _) if log.next.is_empty() => 3,
             (Some(log), _) if log.updated == last => 0,
@@ -259,8 +260,11 @@ impl Reader {
         let lines = next.iter().take(12).map(|(i, above, now)| {
             let above = above.filter(|above| *above > 0).map(|n| format!(", generation {n} above")).unwrap_or_default();
             let log = progress::log_of(&self.project, *i);
-            let proven = now.missing().join(", ");
-            let mut about = vec![format!("{}{above}", self.line(*i)), format!("no evidence yet for: {proven}")];
+            let state = match now.missing() {
+                missing if missing.is_empty() => "everything is proven in the file: propose the badge".into(),
+                missing => format!("no evidence yet for: {}", missing.join(", ")),
+            };
+            let mut about = vec![format!("{}{above}", self.line(*i)), state];
             if self.people()[*i].parents.is_empty() {
                 about.push("no parents in the tree".into());
             }
@@ -418,7 +422,14 @@ impl Reader {
         if p.deceased && p.died.is_none() {
             text += "deceased: true\n";
         }
-        text += if p.verified { "verified: yes\n" } else { "verified: no\n" };
+        text += match (p.verified, p.proven) {
+            (true, _) => "verified: yes\n",
+            (_, [true, true, true]) => {
+                "verified: no, but the file has evidence for the name, the birth and the parents. If it holds, propose the \
+                 badge now with `verify`.\n"
+            }
+            _ => "verified: no\n",
+        };
         let note = project::note(&project::file(&self.project.path, PEOPLE, &p.id)?)?;
         let log = self.log(i);
         Ok(format!("{text}{family}\n\nNotes in the file:\n{}", self.without_living(&format!("{note}{log}"))))

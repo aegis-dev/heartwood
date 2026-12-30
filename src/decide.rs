@@ -214,8 +214,8 @@ mod tests {
         };
         assert!(verified(&mut test));
         test.act(|window, _| assert!(window.try_find("unverifies Thomas Oakley (1921) 2").is_none(), "keeps it"));
-        let died = Fact { key: "died".into(), old: String::new(), new: "1999".into() };
-        proposals::add(tree, &Proposal { facts: vec![died], evidence: vec![], verify: false, ..proposal }).unwrap();
+        let born = Fact { key: "born".into(), old: "3 FEB 1921".into(), new: "4 FEB 1921".into() };
+        proposals::add(tree, &Proposal { facts: vec![born], evidence: vec![], verify: false, ..proposal }).unwrap();
         test.act(|_, cx| app.update(cx, |app, _| app.reload())).unwrap();
         test.act(|window, _| window.find("unverifies Thomas Oakley (1921) 3"));
         assert!(fs::read_to_string(&path).unwrap().contains("born: 3 FEB 1921\n"));

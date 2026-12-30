@@ -39,13 +39,15 @@ const PROGRAMS: [(Program, &str); 4] = [
 ];
 
 /// What to do in the Claude app once the extension is saved. Its menus are not ours and change: README.md says the same.
-const CLAUDE_STEPS: [&str; 4] = [
+const CLAUDE_STEPS: [&str; 5] = [
     "In the Claude desktop app, open Settings, then Desktop app, and click Manage beside Extensions. In older versions: \
      Settings, then Extensions.",
     "Click Advanced settings, then Install Extension…, and choose the file that you saved.",
     "It asks for a folder. Choose the folder of your Heartwood tree, or for a tree elsewhere the folder with your scans \
      and GEDCOM exports.",
     FIRST_WORDS,
+    "Claude asks at first whether it may use a tool. Choose Always allow, so that it can work without you: they \
+     change no person in your tree.",
 ];
 
 const FIRST_WORDS: &str = "Start a new chat and write: Go on with the research of my family tree in Heartwood.";
@@ -410,7 +412,7 @@ fn choices(inside: Button, elsewhere: Button, cx: &gpui_kit::App) -> gpui_kit::D
     };
     let here =
         "The AI reads it, and its proposals wait for you in the view Research. This is for the tree that is open now.";
-    let there = "In another app or on a website. Choose a folder with your scans and GEDCOM exports, the only one that the AI \
+    let there = "In another app or on a website, not in Heartwood. Choose a folder with your scans and GEDCOM exports, the only one that the AI \
                  may read. It tells you in the chat what to change.";
     let choices = div().w_full().pl(px(24.0)).v_flex().gap_2();
     choices.child(choice("My tree is in Heartwood", here, inside)).child(choice(

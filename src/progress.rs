@@ -36,12 +36,18 @@ impl Progress {
         FACTS.into_iter().zip(self.proven).filter(|(_, proven)| !proven).map(|(fact, _)| fact).collect()
     }
 
+    /// Everything is proven, and only the badge is missing
+    pub fn is_ready(&self) -> bool {
+        self.stage == Stage::Partly && self.missing().is_empty()
+    }
+
     /// A few words for a card in the tree
     pub fn caption(&self) -> String {
         let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
         match self.stage {
             Stage::New => "Not researched".into(),
             Stage::Searched => count(self.searched, "search").replace("searchs", "searches"),
+            Stage::Partly if self.is_ready() => "Ready to verify".into(),
             Stage::Partly => format!("No proof: {}", self.missing().join(", ")),
             Stage::Verified => "Verified".into(),
             Stage::Waiting if self.proposals == 0 => count(self.questions, "question"),
@@ -112,6 +118,7 @@ fn stages() {
         person("Asked"),
         person("Hidden"),
         person("Searched"),
+        Person { proven: [true; 3], ..person("Ready") },
     ];
     let log = |i: usize| Log { person: Some(i), searched: vec![Default::default()], ..Default::default() };
     let asked = Log { questions: vec![Question::default()], ..log(4) };
@@ -126,9 +133,17 @@ fn stages() {
     };
     let parent = Proposal { children: vec!["Child".into()], ..Default::default() };
     let decided = Proposal { person: "New".into(), state: State::Rejected, ..Default::default() };
-    let all = all(&project, &[parent, decided], &[false, false, false, false, false, true, false]);
+    let all = all(&project, &[parent, decided], &[false, false, false, false, false, true, false, false]);
     let captions: Vec<String> = all.iter().map(Progress::caption).collect();
-    let expected =
-        ["Not researched", "No proof: birth", "Verified", "1 proposal", "1 question", "May be alive", "1 search"];
+    let expected = [
+        "Not researched",
+        "No proof: birth",
+        "Verified",
+        "1 proposal",
+        "1 question",
+        "May be alive",
+        "1 search",
+        "Ready to verify",
+    ];
     assert_eq!(captions, expected);
 }

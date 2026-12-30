@@ -38,6 +38,10 @@ pub fn serve(tree: PathBuf, living: bool) {
 
 /// The same without a tree in Heartwood
 pub fn serve_elsewhere(documents: Option<PathBuf>, living: bool) {
+    // the user chose the folder of their tree in the extension for trees that are kept elsewhere
+    if let Some(tree) = documents.as_ref().filter(|folder| folder.join(project::PEOPLE).is_dir()) {
+        return serve(tree.clone(), living);
+    }
     match settings::no_tree() {
         Ok(tree) => {
             let elsewhere = Some(Elsewhere { documents });
@@ -280,7 +284,7 @@ fn tools() -> Value {
                 "add_parents": ids, "add_partners": ids, "add_children": ids,
                 "evidence": evidence,
                 "findings": findings,
-                "verify": {"type": "boolean", "description": "Also give the verified badge, or keep it. Needs evidence with a source. Required if the person is verified and a name, a birth or death date or a parent changes"},
+                "verify": {"type": "boolean", "description": "Also give the verified badge, or keep it. Needs evidence with a source. Required if the person is verified and the name, the birth date or a parent changes"},
                 "confidence": {"type": "string", "enum": ["certain", "likely", "unsure"]},
                 "reason": {"type": "string", "description": "Why, in one or two sentences for the user"},
             })
@@ -1033,6 +1037,10 @@ mod tests {
         assert!(call(&server, "find_people", json!({"words": "Rose"})).0.contains("Rose Oakley"));
     }
 
+    fn source_of(tree: &Path) -> String {
+        project::open(tree).unwrap().sources[0].id.clone()
+    }
+
     #[test]
     fn proposes_and_leaves_the_tree_alone() {
         let (dir, server) = server(false);
@@ -1066,9 +1074,23 @@ mod tests {
             call(&server, "list_proposals", json!({})).0.contains("Thomas Oakley (1921), born: 3 FEB 1921: waiting")
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // the evidence is in the file already
+        let ask = |tool: &str, input: Value| call(&server, tool, input).0;
+        let vera = dir.path().join("people/Vera Holt.md");
+        let lines = ["Name", "Born", "parents"].map(|fact| format!("- {fact}: [[{}]], p. 1\n", source_of(dir.path())));
+        let as_it_was = std::fs::read(&vera).unwrap();
+        let died = vec![("deceased", Some("true".into()))];
+        project::save(&vera, &died, Some(&format!("## Evidence\n\n{}", lines.concat()))).unwrap();
+        let next = ask("next_people", json!({}));
+        let first = next.lines().nth(1).unwrap();
+        assert!(first.contains("Vera Holt") && first.contains("propose the badge"), "{next}");
+        assert!(ask("read_person", json!({"id": "Vera Holt"})).contains("propose the badge now"));
+        let badge = json!({"person": "Vera Holt", "verify": true, "reason": "Her baptism", "confidence": "certain"});
+        assert!(proposal(&Reader::open(dir.path(), false).unwrap(), &badge).unwrap().verify);
+        std::fs::write(&vera, as_it_was).unwrap();
         // someone who is verified: whether the badge stays has to be said
         let edith = dir.path().join("people/Edith Marsh.md");
-        let source = &project::open(dir.path()).unwrap().sources[0].id;
+        let source = source_of(dir.path());
         let note = format!("## Evidence\n\n- [[{source}]]");
         project::save(&edith, &vec![("verified", Some("2026-12-28".into()))], Some(&note)).unwrap();
         let change = |facts: Value, more: Value| {
@@ -1077,7 +1099,7 @@ mod tests {
             proposal(&Reader::open(dir.path(), false).unwrap(), &input)
         };
         assert!(change(json!({"born": "1926"}), json!({})).unwrap_err().contains("is verified"));
-        assert!(change(json!({"birthplace": "Hull"}), json!({})).is_ok());
+        assert!(change(json!({"birthplace": "Hull", "died": "1997"}), json!({})).is_ok());
         let people = project::open(dir.path()).unwrap().people;
         for (verify, lost) in [(true, 0), (false, 1)] {
             let change = change(json!({"born": "1926"}), json!({"verify": verify})).unwrap();

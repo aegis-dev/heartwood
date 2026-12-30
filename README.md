@@ -76,7 +76,7 @@ Click someone to open them in the panel on the right.
 - Sources, and resources where records can be searched, are in the second view on the left.
 
 Someone whose facts were checked can be marked as verified and gets a badge in the tree. That needs evidence in the
-file: a heading `## Evidence` and below it at least one link to a source. When a name, a birth or death date or a parent
+file: a heading `## Evidence` and below it at least one link to a source. When the name, the birth date or a parent
 changes, the badge goes away. A proposal says so before you accept it.
 
 ## Research with an AI
@@ -93,12 +93,16 @@ them one by one. An accepted one can be undone as long as nobody has edited the 
 The third view, "Research", shows how far the work is:
 
 - The tree has a colour for each person: not researched yet, searched, partly proven, verified, or waiting for you. Three
-  things make someone verified: evidence for the name, the birth and the parents, and that you accept it. "Parents not
+  things make someone verified: evidence for the name, the birth and the parents, and that you accept it. One good record is
+  enough for all three. The AI then proposes the badge, or you click "Mark as verified". "Parents not
   found yet" marks where the tree can grow.
 - "Needs you" has the questions that only you can answer, the proposals, and where the last session ended.
 - "Activity" lists each request of the AI as it happens, with what it asked and what Heartwood answered.
 - Click someone to see what is proven about them, where the AI looked, what it did not find, and what comes next.
 - "Searched" has the places that were searched, and those that were not yet.
+
+The AI works on its own: it searches, writes down what it did and proposes, without asking you first. The first time, the
+Claude app asks whether it may use each tool. Choose "Always allow", because they change no person in your tree.
 
 The next conversation starts where the last one ended, also in another app, because the progress is in the tree
 and not in the chat.
@@ -165,7 +169,8 @@ ChatGPT on the web and phones can't, because they do not run programs on your co
 ### For a tree that is not in Heartwood
 
 Your tree can stay where it is, in another program or on a website, and the AI still works with Heartwood's method and
-tools. No project is needed, and the view Research shows nothing of it. In the same place, take the setup beside "My tree is
+tools. No project is needed, and the view Research shows nothing of it. This is not for a tree in Heartwood: the AI can
+propose nothing here, only tell you. In the same place, take the setup beside "My tree is
 somewhere else", and choose a folder for scans and exported trees. For Claude Code:
 
 ```sh

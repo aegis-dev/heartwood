@@ -695,8 +695,8 @@ pub fn write(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
         .map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
-/// What the badge vouches for, beside the parents: a change takes it away
-pub const CHECKED: [&str; 3] = ["name", "born", "died"];
+/// What the badge vouches for, beside the parents: a change takes it away. A death found later does not.
+pub const CHECKED: [&str; 2] = ["name", "born"];
 
 /// Properties with their new values, None to remove one
 pub type Changes = Vec<(&'static str, Option<String>)>;

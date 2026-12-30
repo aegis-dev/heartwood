@@ -8,7 +8,7 @@ use crate::log::{self, Log, Question, Search};
 use crate::parts::{card, count, heading, person_row, small, title};
 use crate::person::PANEL_WIDTH;
 use crate::progress::{self, Progress, Stage};
-use crate::project::{Person, Project};
+use crate::project::{self, Person, Project};
 use crate::proposals::{self, Proposal, State};
 use crate::research::{self, with_living};
 use crate::tree::{Go, display_name, years};
@@ -222,6 +222,12 @@ impl App {
         self.reload()
     }
 
+    fn mark_verified(&mut self, id: &str) -> Outcome {
+        let file = project::file(&self.dir(), project::PEOPLE, id)?;
+        project::save(&file, &vec![("verified", Some(crate::dates::today()))], None)?;
+        self.reload()
+    }
+
     /// Without a text, what was typed is the answer
     fn save_answer(&mut self, text: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.research.answer.read(cx).value().trim().to_string();
@@ -365,7 +371,7 @@ impl App {
     /// What the colours mean, over the tree
     fn legend(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let progress = &self.research.progress;
-        let verified = progress.iter().filter(|now| now.stage == Stage::Verified || now.proven == [true; 3]).count();
+        let verified = self.people().iter().filter(|p| p.verified).count();
         let text = format!("{verified} of {} verified", count(progress.len(), "person", "people"));
         let items = STAGES.map(|(stage, name)| {
             let number = progress.iter().filter(|now| now.stage == stage).count();
@@ -724,6 +730,14 @@ impl App {
         } else {
             say("say-person", "Verify", format!("Verify {} in my Heartwood tree.", p.id)).small()
         };
+        let verify = (now.proven == [true; 3] && !p.verified).then(|| {
+            let id = p.id.clone();
+            let verify = Button::new("mark-verified").small().primary().label("Mark as verified");
+            verify.on_click(cx.listener(move |app, _, window, cx| {
+                let outcome = app.mark_verified(&id);
+                app.report(outcome, window, cx);
+            }))
+        });
         let hidden = (now.stage == Stage::Hidden).then(|| {
             let id = p.id.clone();
             let see = Button::new("see-hidden").small().label("Change this");
@@ -765,7 +779,7 @@ impl App {
             .v_flex()
             .gap_4()
             .child(div().v_flex().gap_1().child(title(name)).child(small(years(p), cx)))
-            .child(div().flex().flex_wrap().gap_2().child(words).child(open))
+            .child(div().flex().flex_wrap().gap_2().children(verify).child(words).child(open))
             .child(div().v_flex().gap_1().children(facts))
             .children(hidden)
             .children(parts.into_iter().flatten())
@@ -937,6 +951,13 @@ mod tests {
         let card = test.card("Edith Marsh");
         test.act(|window, cx| window.click(card, cx));
         assert!(app.read_with(&test.cx, |app, _| app.view == View::Research && app.research.tab == Tab::Person));
+        let edith = tree.join("people/Edith Marsh.md");
+        let source = project::open(tree).unwrap().sources[0].id.clone();
+        let proven = ["name", "born", "parents"].map(|fact| format!("- {fact}: [[{source}]]\n")).concat();
+        project::save(&edith, &vec![], Some(&format!("## Evidence\n\n{proven}"))).unwrap();
+        test.act(|_, cx| app.update(cx, |app, _| app.reload())).unwrap();
+        test.act(|window, cx| window.click("mark-verified", cx));
+        assert!(fs::read_to_string(&edith).unwrap().contains("\nverified: "));
         test.act(|window, cx| window.click("tab-sources", cx));
         test.act(|window, cx| window.click("tab-person", cx));
         test.act(|window, cx| window.click("open-in-tree", cx));
