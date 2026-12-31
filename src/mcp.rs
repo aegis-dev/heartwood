@@ -353,7 +353,8 @@ fn tools() -> Value {
         ),
         tool(
             "suggest_resource",
-            "Propose another place to search, for this and later conversations. The user decides if it is kept.",
+            "Propose another place to search, for this and later conversations. Use it by yourself whenever a website turns \
+            out to be useful for this family, in the middle of other work too. The user decides if it is kept.",
             &["title", "url", "reason"],
             json!({"title": {"type": "string"}, "url": {"type": "string"},
                 "covers": {"type": "string", "description": "Any of births, marriages, deaths, graves, lists, other"},
@@ -687,7 +688,13 @@ impl Server {
             }
             "read_source" => reader.source(text(input, "id")),
             "list_resources" => reader.resources(),
-            "suggest_resource" => self.keep(&new_resource(reader, input)?),
+            "suggest_resource" => {
+                let new = new_resource(input)?;
+                match self.known_resource(reader, text(input, "url")) {
+                    Some(known) => Ok(known),
+                    None => self.keep(&new),
+                }
+            }
             "list_proposals" => Ok(self.proposals()),
             "read_notes" => reader.notes(text(input, "title")),
             "propose" => self.keep(&proposal(reader, input)?),
@@ -854,6 +861,17 @@ impl Server {
         Ok(made.join(title))
     }
 
+    /// What to say about a place that is listed, or that the user has decided about. This is no mistake of the AI.
+    fn known_resource(&self, reader: &Reader, url: &str) -> Option<String> {
+        let same = |other: &str| web::same_page(url, other);
+        if let Some(listed) = reader.project.resources.iter().find(|r| r.url.as_deref().is_some_and(same)) {
+            return Some(format!("Nothing to do: this is in the list already, as \"{}\".", listed.title));
+        }
+        let proposals = proposals::list(&self.tree());
+        let known = proposals.iter().find(|p| p.resource.as_ref().is_some_and(|new| same(&new.url)))?;
+        Some(format!("Nothing to do: this is proposal {} already, {}.", known.number, known.state.told()))
+    }
+
     fn keep(&self, proposal: &Proposal) -> Result<String, String> {
         let same = |p: &&Proposal| Proposal { number: 0, ..Proposal::clone(p) } == *proposal;
         if let Some(same) = proposals::list(&self.tree()).iter().find(same) {
@@ -940,13 +958,10 @@ pub fn documents(tree: &Path) -> Vec<String> {
     names
 }
 
-fn new_resource(reader: &Reader, input: &Value) -> Result<Proposal, String> {
+fn new_resource(input: &Value) -> Result<Proposal, String> {
     let (title, url) = (clean(text(input, "title")), clean(text(input, "url")));
     if title.is_empty() || !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("A resource needs a title and a web address.".into());
-    }
-    if reader.project.resources.iter().any(|r| r.url.as_ref() == Some(&url)) {
-        return Err("This is a resource already.".into());
     }
     let login = input["login"].as_bool().unwrap_or(false);
     Ok(Proposal {
@@ -1430,6 +1445,8 @@ mod tests {
         assert!(call(&server, "suggest_resource", json!({"title": "Hull", "url": site, "reason": "By year."})).1);
         proposals::accept(tree, proposals::list(tree).remove(0)).unwrap();
         assert!(call(&server, "list_resources", json!({})).0.contains("By year."));
+        let again = json!({"title": "Hull again", "url": format!("{site}/#top"), "reason": "x"});
+        assert!(call(&server, "suggest_resource", again).0.contains("in the list already, as \"Hull\""));
         assert!(call(&server, "open_scan", json!({"url": url})).1);
         assert!(
             call(&server, "zoom", json!({"url": url, "area": [0, 0, 50, 50]})).0.contains("3 times, slices 1 to 1")
@@ -1477,6 +1494,12 @@ mod tests {
         let titles = call(&server, "read_notes", json!({})).0;
         assert!(titles.ends_with(" Marsh"), "{titles}");
         assert_eq!(call(&server, "read_notes", json!({"title": titles})).0, "Not in Hull. See [[Rose Oakley]].");
+        let grave =
+            |url: &str| call(&server, "suggest_resource", json!({"title": "Graves", "url": url, "reason": "x"}));
+        assert!(grave("https://www.example.org/graves/").0.contains("waits for"));
+        assert!(grave("http://example.org/graves").0.ends_with("already, waiting."));
+        proposals::reject(tree, proposals::list(tree).pop().unwrap()).unwrap();
+        assert!(grave("https://example.org/graves").0.contains("rejected by the user"));
         assert!(!call(&server, "read_notes", json!({"title": "../people/Edith Marsh"})).1);
     }
 }

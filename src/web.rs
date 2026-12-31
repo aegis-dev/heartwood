@@ -82,6 +82,15 @@ pub fn site_of(url: &str) -> Option<String> {
     Url::parse(url).ok().and_then(|url| site(&url))
 }
 
+/// Do two addresses lead to the same page, however they are written?
+pub fn same_page(a: &str, b: &str) -> bool {
+    let plain = |url: &str| {
+        let url = Url::parse(url.trim()).ok()?;
+        Some((site(&url)?, url.port(), url.path().trim_end_matches('/').to_string(), url.query().map(String::from)))
+    };
+    plain(a).is_some_and(|a| plain(b) == Some(a))
+}
+
 /// May this address be opened for the AI?
 fn allowed(url: &Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {

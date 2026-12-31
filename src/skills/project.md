@@ -18,8 +18,11 @@ only through the heartwood tools.
   answer, and the next step. Do not search again what the log of a person has already, unless something new points there.
 - `search_tree` finds words in people, sources, notes and logs. Use it before you search the web for something that may be
   known already.
-- `list_resources` has places that the user knows. You may search others too: propose a good one with `suggest_resource`. The
-  user sees what you search on websites only from `log_research`, so name each place there with its address.
+- `list_resources` has places that the user knows, and you may search others too. Whenever you come across a website that
+  helped, or that can help with other people of this tree later, propose it with `suggest_resource` at once and without
+  asking, also when you were looking for something else and found nothing about this person. Give the page where a search
+  begins, not a single record, and only sites that you have opened and that are not listed yet.
+- The user sees what you search on websites only from `log_research`, so name each place there with its address.
 - Try every way you have to open a site yourself first: your fetch tool, then a browser (Claude in Chrome, Lightpanda or
   another browser tool). Only what still won't open is for the user: say which site, place, years and page to download,
   and that they can give you the files or a whole folder in Heartwood, in the view Research. `list_documents` shows what is
