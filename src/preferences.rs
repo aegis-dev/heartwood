@@ -37,7 +37,8 @@ const PROGRAMS: [(Program, &str); 4] = [
     (Program::Other, "Other apps"),
 ];
 
-/// What to do in the Claude app once the extension is saved. Its menus are not ours and change: README.md says the same.
+/// What to do in the Claude app once the extension is saved. Its menus are not ours and change:
+/// docs/research-with-ai.md says the same.
 const CLAUDE_STEPS: [&str; 5] = [
     "In the Claude desktop app, open Settings, then Desktop app, and click Manage beside Extensions. In older versions: \
      Settings, then Extensions.",

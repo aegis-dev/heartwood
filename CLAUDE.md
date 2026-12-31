@@ -1,6 +1,7 @@
 # Heartwood
 
-Desktop app for family trees in Rust, drawn with GPUI. A tree is a folder of Markdown files, described in README.md.
+Desktop app for family trees in Rust, drawn with GPUI. A tree is a folder of Markdown files, described in
+`docs/file-format.md`. README.md stays short: what users need to know goes into `docs/`.
 
 ## Commands
 
