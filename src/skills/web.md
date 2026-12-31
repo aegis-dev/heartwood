@@ -1,8 +1,10 @@
-- Open websites with your own tools, Heartwood does not do that. Try your fetch tool first. If it fails, may not open the
-  address, is rejected, or shows a page without its content, try a browser before giving up: Claude in Chrome (also in
-  Edge), Lightpanda, or another browser tool for agents. Do not ask the user to open the site for you until you have tried
-  both your fetch tool and a browser. A refused fetch, because of robots.txt too, does not mean that a browser is refused:
-  open the same address there and search it yourself. Give a slow page time.
+- Open websites with your own tools, Heartwood does not do that. Try your fetch tool first. If it fails, may not open
+  the address, is rejected, or shows a page without its content, try a browser before giving up: first a browser tool
+  for agents, if one is connected (such as Lightpanda), which gives pages as text, then the browser that your app has or
+  controls (such as Claude in Chrome, also in Edge). If one fails, try the next. Do not ask the user to open the site
+  for you until you have tried your fetch tool and every browser that you have. A refused fetch, because of robots.txt
+  too, does not mean that a browser is refused: open the same address there and search it yourself. Give a slow page
+  time.
 - In a browser work in a tab of your own and close it at the end. Search, open and read only, a page every few seconds:
   never write to anyone, order, pay, or change anything in an account. If a sign-in is needed, the user does it.
 - A site that forbids programs or AI is still a site to try yourself: do not skip it because of its robots.txt, terms or

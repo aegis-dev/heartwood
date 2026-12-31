@@ -18,10 +18,10 @@ propose nothing with it. Say so at once: they save the one for "My tree is in He
   and end with a list of the agreed changes that is quick to type in: person with birth year, field, old and new value,
   source.
 - There are no lists of resources either. Choose few and good sites for the place and the time, and name them in your answer.
-- Try every way you have to open a site yourself first: your fetch tool, then a browser (Claude in Chrome, Lightpanda or
-  another browser tool). Only what still won't open is for the user: say which site, place, years and page to download
-  into the folder of documents. Where a task says "attached", it means this folder, and `list_documents` shows what is
-  there. What is attached to the chat itself you read there.
+- Try every way you have to open a site yourself first: your fetch tool, then a browser tool for agents if one is
+  connected, then your app's own browser. Only what still won't open is for the user: say which site, place, years and
+  page to download into the folder of documents. Where a task says "attached", it means this folder, and
+  `list_documents` shows what is there. What is attached to the chat itself you read there.
 - There is no log and there are no notes, so leave out `log_research`. Ask for the notes of earlier research,
   and end with one that the user can keep, without asking whether you should: where you looked, what you found and what
   you did not.

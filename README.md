@@ -128,9 +128,10 @@ Living people:
 
 Websites:
 
-- Your AI app opens websites itself: first with its own tool for fetching pages. If a fetch fails or is refused, it tries a
-  browser before giving up: Claude in Chrome (which works in Edge too), Lightpanda, or another browser tool for agents.
-  Only if none of these opens the site does it tell you what to look for, and you attach the page.
+- Your AI app opens websites itself: first with its own tool for fetching pages. If a fetch fails or is refused, it
+  tries a browser before giving up: a browser tool for agents if you have connected one, such as Lightpanda, then the
+  app's own browser or Claude in Chrome (which works in Edge too). Only if none of these opens the site does it tell you
+  what to look for, and you attach the page.
 - It begins with the resources that you list: indexes of births and marriages, death records, photos of graves. It may
   search elsewhere too, and proposes good places for your list.
 - Heartwood opens only scans and books by their address, in formats that other tools often can't read, such as DjVu and the

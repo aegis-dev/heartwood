@@ -422,7 +422,7 @@ fn scans_on(page: &str) -> String {
     let mut scans: Vec<&str> = links.filter(|url| is_scan(url)).collect();
     scans.dedup();
     let text = "This is a web page and not a scan. Open it with your own tools for web pages: first your fetch tool, then \
-                a browser such as Claude in Chrome (also in Edge) or Lightpanda if fetching fails, before asking the user.";
+                a browser tool for agents if one is connected, then your app's own browser, before asking the user.";
     match scans.len() {
         0 => text.into(),
         n => format!("{text} These {n} pictures and books are on it:\n{}", scans[..n.min(100)].join("\n")),
