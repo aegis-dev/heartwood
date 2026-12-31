@@ -43,17 +43,14 @@ Where to search
 - https://www.genmetrika.eu: scanned church books by parish, lists of parishioners and nobles, inventories of estates, a
   guide to manors, and dictionaries: given names in /vardu_zodynas1.html, others in /zinynai_ir_zodynai.html. Many
   books are DjVu files of a hundred megabytes and more, so the first page takes `open_scan` a while.
-- https://www.metrikai.lt: index of church records by surname and parish, the quickest way to a year. Try it with your
-  fetch tool and, if that is refused, in a browser: https://metrikai.lt/?F6=Simno+RKB&title=Petrauskas (parish in the
-  genitive with RKB, then the surname).
+- https://www.metrikai.lt: index of church records by surname and parish, the quickest way to a year, as in
+  https://metrikai.lt/?F6=Simno+RKB&title=Petrauskas (parish in the genitive with RKB, then the surname).
 - https://eais.archyvai.lt: the State Archives, where scans of church books are since 2022. Search with the parish in the
   genitive and the kind of book: gimimo (births), santuokos (marriages), mirties (deaths), as in
   https://eais.archyvai.lt/repo-ext/search?query=Šilalės bažnyčios gimimo metrikų knyga&pageSize=20&pageIndex=0. Only the
-  first results matter. "Pasiekiamas internete" means that there are scans, and the page of the record leads to them. The site
-  works only in a browser, not by fetching.
-  https://www.epaveldas.lt has the same books and old newspapers, but is slow, so try it in a browser and give it time;
-  ask the user only if it still does not load. A file is cited as fond/inventory/file, such as LVIA 1332/1/44. Birth
-  records are closed for 100 years, deaths for 30.
+  first results matter. "Pasiekiamas internete" means that there are scans, and the page of the record leads to them.
+  https://www.epaveldas.lt has the same books and old newspapers. A file is cited as fond/inventory/file, such as LVIA
+  1332/1/44. Birth records are closed for 100 years, deaths for 30.
 - Nobility: LVIA fonds 391, 708 (inventory 2) and 789. A family of the same name is not a link: prove each generation
   upwards, and expect claims of descent in such files to be coloured.
 - https://kolekcijos.biblioteka.vu.lt/ldk-teismu-knygos: court books of the Grand Duchy, 1540–1845, with deeds, sales and
@@ -63,4 +60,4 @@ Where to search
 - https://www.cemety.lt: graves by surname, often with photos.
 - https://geneteka.genealodzy.pl: Polish index of church records with a part for Lithuania. It asks for two
   minutes between pages.
-- https://www.geni.com: family trees made by others. Try them yourself; they are hints, not evidence.
+- https://www.geni.com: family trees made by others. They are hints, not evidence.
