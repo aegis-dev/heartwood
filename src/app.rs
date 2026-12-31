@@ -3,14 +3,16 @@
 //! in them.
 
 use crate::form::Form;
-use crate::overview::{Mark, Research, Tab};
+use crate::overview::{self, Mark, Research, Tab};
 use crate::parts::{count, person_row, title};
 use crate::person::PANEL_WIDTH;
+use crate::progress::Stage;
 use crate::project::{self, ABOUT, IMAGE_TYPES, PEOPLE, Person, Project, found};
 use crate::relatives::Picker;
 use crate::settings::{self, Settings};
 use crate::tree::{Go, Tree, display_name, years};
 use crate::{import, preferences, theme};
+use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
@@ -577,16 +579,20 @@ impl App {
     fn activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (primary, muted) = (theme.primary, theme.muted_foreground);
+        let waiting = self.needs().len();
         let views = VIEWS.map(|(view, icon, name)| {
+            let waiting = if view == View::Research { waiting } else { 0 };
+            let hint = if waiting > 0 { format!("{name}: {}", overview::need_you(waiting)) } else { name.into() };
             let on = view == self.view;
             let mark = div().absolute().left(px(-7.0)).top(px(7.0)).w(px(3.0)).h(px(18.0)).rounded_full();
-            let button = Button::new(name).ghost().icon(Icon::new(icon)).tooltip(name).selected(on);
+            let button = Button::new(name).ghost().icon(Icon::new(icon)).tooltip(hint).selected(on);
             let button = button.disabled(self.project.is_none());
-            div().relative().when(on, |item| item.child(mark.bg(primary))).child(
-                button
-                    .when(!on, |button| button.text_color(muted))
-                    .on_click(cx.listener(move |app, _, window, cx| app.show(view, window, cx))),
-            )
+            let button = button
+                .when(!on, |button| button.text_color(muted))
+                .on_click(cx.listener(move |app, _, window, cx| app.show(view, window, cx)));
+            // in the colour that those who wait have in the tree
+            let badge = Badge::new().count(waiting).color(overview::color(Stage::Waiting, cx));
+            div().relative().when(on, |item| item.child(mark.bg(primary))).child(badge.child(button))
         });
         let problems = self.project.as_ref().map_or(0, |project| project.problems.len());
         let problems = (problems > 0).then(|| {
