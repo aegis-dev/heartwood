@@ -20,8 +20,20 @@ For the Claude desktop app:
 1. Save the extension beside "My tree is in Heartwood" where you find it again, such as on the desktop.
 2. In the Claude app, open Settings, then Desktop app, and click "Manage" beside Extensions. In older versions: Settings,
    then Extensions.
-3. Click "Advanced settings", then "Install Extension…", and choose the file that you saved.
-4. Start a new chat and write: "Go on with the research of my family tree in Heartwood."
+
+   ![The page Extensions in the settings of the Claude app](claude-extensions.png)
+
+3. Click "Advanced settings", then "Install Extension…", and choose the file that you saved. Or drag the file onto this page.
+4. Click "Install". The warning says what an extension could do, because it runs a program on your computer. Heartwood's
+   tools give the AI the open tree and the files that you attach, and write only proposals and research notes.
+
+   ![Claude asks whether to install Heartwood](claude-install.png)
+
+   Heartwood is then in the list:
+
+   ![Heartwood among the installed extensions](claude-installed.png)
+
+5. Start a new chat and write: "Go on with the research of my family tree in Heartwood."
 
 The AI works on the tree that is open in Heartwood and says which one that is. If none is open, it asks you to open one. If
 you open another tree during a chat, it writes nothing there before it has asked you. To tie an app to one tree, put its
