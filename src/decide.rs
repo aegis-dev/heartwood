@@ -37,26 +37,30 @@ impl App {
         self.report(outcome, window, cx);
     }
 
+    /// Someone in the tree, or the new person of a proposal
+    fn name_of(&self, id: &str) -> String {
+        let person = self.place_of(id).map(|i| &self.people()[i]);
+        let new = self.research.proposals.iter().find(|q| format!("#{}", q.number) == id);
+        person.map(display_name).or(new.map(Proposal::new_name)).unwrap_or(id).to_string()
+    }
+
+    /// What a proposal is about
+    pub fn headline(&self, p: &Proposal) -> String {
+        match &p.resource {
+            Some(resource) => format!("Search in: {}", resource.title),
+            None if p.person.is_empty() => format!("New person: {}", p.new_name()),
+            None => self.name_of(&p.person),
+        }
+    }
+
     pub fn proposal(&self, p: &Proposal, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, link) = (theme.muted_foreground, theme.border, theme.link);
         let number = p.number;
         let id = |name: &str| SharedString::from(format!("{name} {number}"));
-        let name = |id: &String| {
-            let person = self.place_of(id).map(|i| &self.people()[i]);
-            let new = self.research.proposals.iter().find(|q| format!("#{}", q.number) == *id);
-            person.map(display_name).or(new.map(Proposal::new_name)).unwrap_or(id).to_string()
-        };
-        let new = p.new_name();
-        let title = if let Some(resource) = &p.resource {
-            format!("Search in: {}", resource.title)
-        } else if p.person.is_empty() {
-            format!("New person: {new}")
-        } else {
-            name(&p.person)
-        };
+        let name = |id: &String| self.name_of(id);
         let place = self.place_of(&p.person);
-        let title = div().id(id("proposed")).test_support().font_weight(FontWeight::BOLD).child(title);
+        let title = div().id(id("proposed")).test_support().font_weight(FontWeight::BOLD).child(self.headline(p));
         let title = title.when_some(place, |title, i| {
             title
                 .role(Role::Button)

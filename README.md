@@ -97,7 +97,8 @@ The third view, "Research", shows how far the work is:
   enough for all three. The AI then proposes the badge, or you click "Mark as verified". "Ready, 1 gap" means
   that you can, but that something is open, such as the mother: click the person to see what. "Parents not
   found yet" marks where the tree can grow.
-- "Needs you" has the questions that only you can answer, the proposals, and where the last session ended.
+- "Needs you" has the questions that only you can answer, the proposals, and where the last session ended. The icon of the
+  view has their number, and a short notification tells you about a new one, whichever view is open. A click on it leads there.
 - "Activity" lists each request of the AI as it happens, with what it asked and what Heartwood answered. If the AI misses
   something in Heartwood or a request fails, this is noted at the top, with a button to copy it for a bug report. Nothing is
   sent, and names from your tree are taken out, but read it first.

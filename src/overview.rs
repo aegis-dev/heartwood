@@ -27,7 +27,7 @@ use gpui_kit::{
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px, relative,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -73,7 +73,25 @@ pub struct Research {
     seen: Option<(SystemTime, u64)>,
     /// When this window was opened, as the requests have it
     since: u64,
+    /// What waited for the user when it was last looked at. None right after a tree was opened.
+    known: Option<HashSet<String>>,
     _subscription: Subscription,
+}
+
+/// A proposal or a question that waits for the user
+pub struct Need {
+    /// Tells it apart from the others
+    key: String,
+    title: String,
+    /// The id of whom it is about, if they are in the tree
+    person: Option<String>,
+}
+
+/// The notification about what is new: the next one takes its place
+struct News;
+
+pub fn need_you(number: usize) -> String {
+    count(number, "thing needs you", "things need you")
 }
 
 pub fn color(stage: Stage, cx: &Cx) -> Hsla {
@@ -126,6 +144,7 @@ impl Research {
             copying: false,
             seen: None,
             since: activity::now(),
+            known: None,
             _subscription: subscription,
         }
     }
@@ -133,6 +152,7 @@ impl Research {
     /// Another tree was opened
     pub fn open(&mut self, tree: &Path) {
         (self.tab, self.open_call, self.answering, self.seen) = (Tab::Todo, None, None, None);
+        self.known = None;
         self.calls = activity::list(tree, LISTED);
         self.feedback = feedback::list(tree);
     }
@@ -177,7 +197,8 @@ fn app_name(by: &str) -> String {
 impl App {
     /// Looks once a second if the AI has asked or changed something
     fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project.is_none() {
+        // while a form is open nothing is read again, and nothing is in the way of typing
+        if self.project.is_none() || self.form.is_some() {
             return;
         }
         let tree = self.dir();
@@ -190,17 +211,54 @@ impl App {
                     calls.iter().filter(|call| call.answer.is_some() && writes.contains(&call.tool.as_str()));
                 done.next_back().map(|call| call.id.clone())
             };
-            let (first, before) = (self.research.seen.is_none(), answered(&self.research.calls));
+            let (first, before) = (self.research.known.is_none(), answered(&self.research.calls));
             self.research.calls = activity::list(&tree, LISTED);
             self.research.feedback = feedback::list(&tree);
             self.research.seen = seen;
-            if !first && before != answered(&self.research.calls) && self.form.is_none() {
+            if !first && before != answered(&self.research.calls) {
                 let outcome = self.reload();
                 self.report(outcome, window, cx);
             }
             cx.notify();
         } else if self.view == View::Research && self.research.calls.iter().rev().take(8).any(recent) {
             cx.notify(); // the times go on
+        }
+        self.tell_news(window, cx);
+    }
+
+    /// Says what has come to wait for the user, all of it in one notification that goes by itself after 5 seconds
+    fn tell_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let needs = self.needs();
+        let total = needs.len();
+        let known = self.research.known.replace(needs.iter().map(|need| need.key.clone()).collect());
+        let Some(known) = known else { return }; // the badge has what waited before
+        let mut new: Vec<Need> = needs.into_iter().filter(|need| !known.contains(&need.key)).collect();
+        let (title, person) = match new.len() {
+            0 => return,
+            1 => {
+                let Need { title, person, .. } = new.remove(0);
+                (title, person)
+            }
+            n => (format!("{n} new proposals and questions"), None),
+        };
+        let app = cx.entity().downgrade();
+        let icon = Icon::new(IconName::Bot).text_color(color(Stage::Waiting, cx));
+        let news = Notification::new().id::<News>().icon(icon).title(title).message(need_you(total));
+        let news = news.on_click(move |_, window, cx| {
+            app.update(cx, |app, cx| app.show_need(person.as_deref(), window, cx)).ok();
+        });
+        window.push_notification(news, cx);
+    }
+
+    /// Opens what waits: beside whom it is about, or in the list
+    fn show_need(&mut self, person: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(View::Research, window, cx);
+        if self.view != View::Research {
+            return; // something typed is not saved yet
+        }
+        match person.and_then(|id| self.place_of(id)) {
+            Some(i) => self.click_person(i, window, cx),
+            None => self.show_tab(Tab::Todo, cx),
         }
     }
 
@@ -355,6 +413,31 @@ impl App {
         logs.flat_map(|log| log.open_questions().map(move |question| (log, question)))
     }
 
+    /// All that the user has to decide or answer
+    pub fn needs(&self) -> Vec<Need> {
+        let id = |i: usize| self.people()[i].id.clone();
+        let questions = self.open_questions().map(|(log, question)| Need {
+            key: format!("{} {}", log.id, question.text),
+            title: format!("Question: {}", self.subject_of(log)),
+            person: log.person.map(id),
+        });
+        let proposals = self.waiting().map(|p| Need {
+            key: format!("#{}", p.number),
+            title: format!("Proposal: {}", self.headline(p)),
+            person: progress::about(p, self.people()).first().copied().map(id),
+        });
+        questions.chain(proposals).collect()
+    }
+
+    /// Whom a log is about
+    fn subject_of(&self, log: &Log) -> String {
+        match log.person {
+            Some(i) => display_name(&self.people()[i]).to_string(),
+            None if log.about.is_empty() => "The whole tree".into(),
+            None => log.about.clone(),
+        }
+    }
+
     /// What the colours mean, over the tree
     fn legend(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let progress = &self.research.progress;
@@ -384,7 +467,7 @@ impl App {
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let todo = self.waiting().count() + self.open_questions().count();
+        let todo = self.needs().len();
         let todo = if todo > 0 { format!("Needs you ({todo})") } else { "Needs you".into() };
         let person = self.inspected().map(|p| (Tab::Person, "tab-person", display_name(p).to_string()));
         let tabs = [
@@ -546,15 +629,13 @@ impl App {
 
     /// The name of whom a log is about. A click shows them.
     fn link_to(&self, log: &Log, cx: &mut Context<Self>) -> AnyElement {
-        let Some(i) = log.person else {
-            let name = if log.about.is_empty() { "The whole tree".into() } else { log.about.clone() };
-            return div().child(name).into_any_element();
-        };
+        let name = self.subject_of(log);
+        let Some(i) = log.person else { return div().child(name).into_any_element() };
         div()
             .id(SharedString::from(format!("about {}", log.id)))
             .cursor_pointer()
             .text_color(cx.theme().link)
-            .child(display_name(&self.people()[i]).to_string())
+            .child(name)
             .on_click(cx.listener(move |app, _, window, cx| app.click_person(i, window, cx)))
             .into_any_element()
     }
@@ -990,6 +1071,52 @@ mod tests {
         test.act(|window, cx| window.click("tab-person", cx));
         test.act(|window, cx| window.click("open-in-tree", cx));
         assert!(app.read_with(&test.cx, |app, _| app.view == View::Tree && !app.tree.everyone));
+    }
+
+    /// Only what is new is told, in one notification, and a click on it leads there
+    #[gpui_kit::test]
+    async fn told_what_waits(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path();
+        import::import(tree, Path::new(FAMILY)).unwrap();
+        let ask = |person: &str, questions: &[&str]| {
+            let questions = questions.iter().map(|text| text.to_string()).collect();
+            log::add(tree, &[], person, &Entry { questions, ..Default::default() }).unwrap();
+        };
+        let propose = |person: &str| {
+            let call = activity::ask(tree, "claude-ai", "propose", &json!({"person": person}));
+            proposals::add(tree, &Proposal { person: person.into(), ..Default::default() }).unwrap();
+            activity::answer(tree, &call, "Proposed.", 0, false);
+        };
+        ask("Edith Marsh", &["Is there a grave?"]);
+        let mut test = Test::start(tree, cx).await;
+        let app = test.app.clone();
+        let told = |test: &mut Test| test.act(|window, cx| window.notifications(cx).len());
+        assert_eq!(app.read_with(&test.cx, |app, _| app.needs().len()), 1);
+        assert_eq!(told(&mut test), 0, "it waited before");
+
+        propose("Edith Marsh");
+        propose("Vera Holt");
+        test.settle();
+        assert_eq!(app.read_with(&test.cx, |app, _| app.needs().len()), 3);
+        assert_eq!(told(&mut test), 1);
+        for _ in 0..3 {
+            test.settle();
+        }
+        assert_eq!(told(&mut test), 0, "it goes by itself");
+
+        // not while something is typed, but after
+        let card = test.card("Edith Marsh");
+        test.act(|window, cx| window.click(card, cx));
+        test.act(|window, cx| window.click("edit", cx));
+        propose("Vera Holt");
+        test.settle();
+        assert_eq!(told(&mut test), 0);
+        test.act(|window, cx| window.press("escape", cx));
+        assert_eq!(told(&mut test), 1);
+        test.act(|window, cx| window.click("notification", cx));
+        assert_eq!(test.inspected().unwrap().id, "Vera Holt");
+        assert!(app.read_with(&test.cx, |app, _| app.view == View::Research && app.research.tab == Tab::Person));
     }
 
     #[gpui_kit::test]
