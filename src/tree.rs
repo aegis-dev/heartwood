@@ -519,6 +519,21 @@ impl Tree {
             div().w_full().text_center().truncate().line_height(px(height * scale)).child(text.to_string())
         };
         let years = years(person);
+        // the badge has a place of its own in the row, so no text can run into it
+        let verified = person.verified.then(|| {
+            let ink = if selected { theme.primary_foreground } else { theme.primary };
+            Icon::new(IconName::BadgeCheck).size(px(15.0 * scale)).flex_none().text_color(ink)
+        });
+        let dates = div()
+            .h_flex()
+            .w_full()
+            .h(px(17.0 * scale))
+            .justify_center()
+            .gap(px(4.0 * scale))
+            .text_size(px(font_size(13.0, scale)))
+            .text_color(muted)
+            .children(verified)
+            .when(!years.is_empty(), |row| row.child(line(&years, 17.0).w_auto().min_w_0()));
         let there = self.layout.cards.contains_key(&i); // not on the way out
 
         let card = div()
@@ -539,9 +554,7 @@ impl Tree {
                 card.text_size(px(font_size(16.0, scale)))
                     .child(line(names, 19.0).when(person.name.is_empty(), |name| name.text_color(muted)))
                     .when(!surname.is_empty(), |card| card.child(line(surname, 19.0).font_weight(FontWeight::BOLD)))
-                    .when(!years.is_empty(), |card| {
-                        card.child(line(&years, 17.0).text_size(px(font_size(13.0, scale))).text_color(muted))
-                    })
+                    .when(person.verified || !years.is_empty(), |card| card.child(dates))
             })
             .when(there, |card| {
                 card.cursor_pointer()
@@ -554,11 +567,6 @@ impl Tree {
                         }
                     }))
             });
-        let verified = (person.verified && scale >= 0.25).then(|| {
-            let icon = Icon::new(IconName::BadgeCheck).size(px(17.0 * scale));
-            let ink = if selected { theme.primary_foreground } else { theme.primary };
-            div().absolute().top(px(6.0 * scale)).left(px(6.0 * scale)).child(icon.text_color(ink))
-        });
         div()
             .absolute()
             .left(px(at.x))
@@ -567,7 +575,6 @@ impl Tree {
             .h(px(CARD.height * scale))
             .opacity(opacity)
             .child(card)
-            .children(verified)
             .children((there && scale >= 0.2).then(|| self.more(i, scale, cx)).flatten())
             .children(mark.filter(|_| there && scale >= 0.4).map(|mark| stage(mark, scale, cx)))
             .children(
