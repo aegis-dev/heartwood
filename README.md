@@ -9,14 +9,16 @@ searches archives for records and proposes what to add, and you decide.
 
 ## Install
 
-Download the file for your computer from [Releases](https://github.com/aegis-dev/heartwood/releases) and unpack it. There is no
-installer. The programs are not signed yet, so Windows and macOS warn the first time.
+Download the file for your computer from [Releases](https://github.com/aegis-dev/heartwood/releases). The programs are not
+signed yet, so Windows and macOS warn the first time.
 
-- **Windows** (`windows-x64.zip`): put `Heartwood.exe` in any folder and start it. If Windows says that it protected
-  your PC, click "More info", then "Run anyway".
+- **Windows** (`windows-x64-setup.exe`): run it. If Windows says that it protected your PC, click "More info", then "Run
+  anyway". It needs no administrator rights, installs Heartwood in `%LOCALAPPDATA%\Programs\Heartwood` and adds it to the
+  Start menu. To update, run a newer one. To remove it, use "Installed apps" in the settings of Windows; your trees stay.
+  Without installing, unpack `windows-x64.zip` into any folder and start `Heartwood.exe`.
 - **macOS 12 or later** (`macos.zip`): move Heartwood to Applications and open it. macOS refuses. Then open System
   Settings, "Privacy & Security", and click "Open Anyway" near the bottom.
-- **Linux** (`linux-x64.tar.gz`): run `heartwood`. It needs glibc 2.35, as in Ubuntu 22.04 or Debian 12,
+- **Linux** (`linux-x64.tar.gz`): unpack it and run `heartwood`. It needs glibc 2.35, as in Ubuntu 22.04 or Debian 12,
   `libxkbcommon-x11-0` and a Vulkan driver.
 
 The last folder and what you choose in Preferences are kept in `heartwood/settings.json` in the user's configuration
@@ -161,8 +163,9 @@ The AI works on the tree that is open in Heartwood and says which one that is. I
 you open another tree during a chat, it writes nothing there before it has asked you. To tie an app to one tree, put its
 folder behind `--mcp`.
 
-You install it once. The extension holds a copy of Heartwood, but starts the one that you opened last if that is not older,
-so after an update only quit the Claude app and start it again. On Windows, quit it before you replace a program that it is using.
+You install it once. The extension is a small file that starts the Heartwood on your computer: the one that you opened last,
+or else the installed one. After an update only quit the Claude app and start it again. If you moved Heartwood, open it once.
+On Windows, the installer can update a Heartwood that the Claude app is using; quit the app first if you replace the file yourself.
 The view Research tells you when the app still works with an older one.
 
 If the window closes and nothing was installed, which some versions of the app on Windows do, rename the file so that it

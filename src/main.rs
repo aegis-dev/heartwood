@@ -67,11 +67,6 @@ fn main() {
     let first = arguments.next();
     if first.as_ref().is_some_and(|first| first == "--mcp") {
         let mut options: Vec<_> = arguments.collect();
-        let count = options.len();
-        options.retain(|option| option != extension::NEWEST);
-        if options.len() < count && extension::hand_over(&options) {
-            return;
-        }
         // a folder is a tree for good. "${" begins the name of a setting that was left empty.
         let tree = options.first().is_some_and(|first| !first.to_string_lossy().starts_with(['-', '$']));
         let tree = tree.then(|| options.remove(0).into());

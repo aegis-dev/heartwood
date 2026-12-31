@@ -83,20 +83,20 @@ jobs:
           path: package.tar
 
   package:
-    needs: [test, licenses, build]
+    needs: [licenses, build]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: parts
-      - run: |
+      - run: sudo apt-get update && sudo apt-get install -y nsis
+      - id: pack
+        run: |
           version=$(cargo pkgid | sed 's/.*[#@]//')
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir files
           for name in windows-x64 macos linux-x64; do
             folder=Heartwood-$version-$name
@@ -108,13 +108,69 @@ jobs:
           tar -czf files/Heartwood-$version-linux-x64.tar.gz Heartwood-$version-linux-x64
           zip -qr files/Heartwood-$version-windows-x64.zip Heartwood-$version-windows-x64
           zip -qr files/Heartwood-$version-macos.zip Heartwood-$version-macos
+          makensis -V2 -DVERSION=$version -DFILES="$PWD/Heartwood-$version-windows-x64" \
+            -DOUT="$PWD/files/Heartwood-$version-windows-x64-setup.exe" windows/installer.nsi
           cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         with:
           name: release
           path: files/
-      - if: github.ref == 'refs/heads/main'
-        run: |
+
+  # installs, updates and removes Heartwood, and starts it as the extension for the Claude app does
+  installer:
+    needs: package
+    runs-on: windows-latest
+    env:
+      MSYS_NO_PATHCONV: 1 # /S is not a path
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: files
+      - run: |
+          app=$(cygpath "$LOCALAPPDATA")/Programs/Heartwood
+          answers() {
+            echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' |
+              node src/extension.js | cut -c1-2000 | tee answer.txt
+            grep -q "$1" answer.txt
+          }
+          answers "was not found"
+          files/*-setup.exe /S
+          answers '"version":"${{ needs.package.outputs.version }}"'
+          echo "An update while it runs, as the Claude app keeps it running"
+          sleep 60 | "$app/Heartwood.exe" --mcp > running.txt &
+          sleep 3
+          files/*-setup.exe /S
+          ls -l "$app"
+          ls "$app"/*.old # the one that runs
+          answers '"version":"${{ needs.package.outputs.version }}"'
+          wait
+          echo "Another one takes the old program away"
+          files/*-setup.exe /S
+          if ls "$app"/*.old; then exit 1; fi
+          test -f "$APPDATA/Microsoft/Windows/Start Menu/Programs/Heartwood.lnk"
+          "$app/Uninstall.exe" /S
+          for _ in {1..20}; do [ -e "$app" ] || break; sleep 1; done # it goes on in a copy of itself
+          test ! -e "$app"
+          test ! -e "$APPDATA/Microsoft/Windows/Start Menu/Programs/Heartwood.lnk"
+
+  draft:
+    if: github.ref == 'refs/heads/main'
+    needs: [test, package, installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: files
+      - run: |
           case $(gh release view "v$VERSION" --json isDraft --jq .isDraft || echo none) in
             true) gh release delete "v$VERSION" --yes ;; # an earlier draft
             false) echo "::error::$VERSION is already released. Raise the version in Cargo.toml."; exit 1 ;;

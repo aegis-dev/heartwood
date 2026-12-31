@@ -128,23 +128,13 @@ pub fn built() -> u64 {
     env!("BUILT").parse().unwrap_or(0)
 }
 
-/// Where the program is whose window was opened last
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct Program {
-    pub path: PathBuf,
-    pub built: u64,
-}
-
-/// For the copy of this program in the extension, so that it need not be installed again after each update
+/// Where the program is whose window was opened last, for the extension, which starts it (`src/extension.js`).
+/// Extensions from before that hold a program of their own and also need the time.
 pub fn note_program() {
     if let (Some(file), Ok(path)) = (file("program.json"), std::env::current_exe()) {
         file.parent().map(std::fs::create_dir_all);
-        let text = serde_json::to_string_pretty(&Program { path, built: built() }).expect("it is plain data");
+        let text = serde_json::json!({"path": path, "built": built()});
         // only a convenience, so it may fail
-        std::fs::write(file, text).ok();
+        std::fs::write(file, text.to_string()).ok();
     }
-}
-
-pub fn noted_program() -> Option<Program> {
-    serde_json::from_str(&std::fs::read_to_string(file("program.json")?).ok()?).ok()
 }

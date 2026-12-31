@@ -34,7 +34,9 @@ cargo fmt && cargo clippy
   name, and `src/proposals.rs` keeps, applies and undoes what it
   proposes. `src/skills.rs` and the texts in `src/skills/` tell it how to work: keep them short and true for any
   region. What is special to one goes into a guide that the AI opens when it needs it.
-- `src/extension.rs` packs this program as an extension for the Claude desktop app, and writes the setup for other apps.
+- `src/extension.rs` writes the extension for the Claude desktop app, and the setup for other apps. The extension holds no
+  program: `src/extension.js`, run by the Node.js in the Claude app, starts the Heartwood that was opened last or the
+  installed one. The Claude app imports it with a stand-in for its input and output, so it copies them.
   It works on the tree that is open in the window (`choose` in `src/mcp.rs`), and tools that write name their tree.
   A second one is for trees that are not in Heartwood: `--mcp --documents=folder`. `ONLY_IN_HEARTWOOD` in `src/mcp.rs` lists
   the tools that it lacks, so a new tool is in both unless it is named there. `skills/rules.md` and `skills/web.md` are for both,
@@ -73,6 +75,7 @@ between versions: read their source in `~/.cargo/registry/src` rather than guess
 - Heartwood starts no AI and knows no accounts or keys. Names, logos and mascots of AI apps may not be used as ours.
 - Windows is the main platform. Its release build needs Windows (`fxc.exe` compiles GPUI's shaders); elsewhere only
   `cargo check --target x86_64-pc-windows-gnu` works. `.github/workflows/release.yml`, started by hand, tests and
-  builds for Windows, macOS and Linux. From main it also makes a draft release with the version in `Cargo.toml`.
+  builds for Windows, macOS and Linux. `windows/installer.nsi` is the installer for Windows (NSIS), for one user, in a fixed
+  folder that `src/extension.js` knows. From main it also makes a draft release with the version in `Cargo.toml`.
 - Never commit real family data. `tests/data/oakley.ged` is an invented family; the `maximal*.ged` files are the
   public samples from gedcom.io.
