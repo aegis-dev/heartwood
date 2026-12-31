@@ -1,9 +1,14 @@
-<img src="icons/icon.svg" alt="" width="96" align="right">
+<div align="center">
+
+<img src="icons/icon.svg" alt="" width="96">
 
 # Heartwood
 
-A desktop app for family trees kept as Markdown files, for Windows, macOS and Linux. Open a folder and see the tree, much as
-Obsidian opens a folder of notes.
+Family trees kept as Markdown files, on Windows, macOS and Linux
+
+</div>
+
+Open a folder and see the tree, much as Obsidian opens a folder of notes.
 
 ![The tree with one person open beside it](docs/window.png)
 
