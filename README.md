@@ -94,7 +94,8 @@ The third view, "Research", shows how far the work is:
 
 - The tree has a colour for each person: not researched yet, searched, partly proven, verified, or waiting for you. Three
   things make someone verified: evidence for the name, the birth and the parents, and that you accept it. One good record is
-  enough for all three. The AI then proposes the badge, or you click "Mark as verified". "Parents not
+  enough for all three. The AI then proposes the badge, or you click "Mark as verified". "Ready, 1 gap" means
+  that you can, but that something is open, such as the mother: click the person to see what. "Parents not
   found yet" marks where the tree can grow.
 - "Needs you" has the questions that only you can answer, the proposals, and where the last session ended.
 - "Activity" lists each request of the AI as it happens, with what it asked and what Heartwood answered. If the AI misses

@@ -25,6 +25,8 @@ pub struct Progress {
     pub searched: usize,
     /// The name, the birth, the parents
     pub proven: [bool; 3],
+    /// What stays open although all three have evidence. It does not stand in the way of the badge.
+    pub gaps: Vec<&'static str>,
 }
 
 const FACTS: [&str; 3] = ["name", "birth", "parents"];
@@ -45,7 +47,8 @@ impl Progress {
         match self.stage {
             Stage::New => "Not researched".into(),
             Stage::Searched => count(self.searched, "search").replace("searchs", "searches"),
-            Stage::Partly if self.is_ready() => "Ready to verify".into(),
+            Stage::Partly if self.is_ready() && self.gaps.is_empty() => "Ready to verify".into(),
+            Stage::Partly if self.is_ready() => format!("Ready, {}", count(self.gaps.len(), "gap")),
             Stage::Partly => format!("No proof: {}", self.missing().join(", ")),
             Stage::Verified => "Verified".into(),
             Stage::Waiting if self.proposals == 0 => count(self.questions, "question"),
@@ -53,6 +56,25 @@ impl Progress {
             Stage::Waiting => format!("{} to decide", self.proposals + self.questions),
         }
     }
+}
+
+/// What the evidence of someone leaves open: the birthplace, and a parent without a name
+pub fn gaps(person: &Person, people: &[Person]) -> Vec<&'static str> {
+    let mut gaps = Vec::new();
+    if person.birthplace.is_some() && !person.birthplace_proven {
+        gaps.push("birthplace not in the evidence");
+    }
+    let named: Vec<&Person> = person.parents.iter().map(|i| &people[*i]).filter(|p| !p.name.is_empty()).collect();
+    match named[..] {
+        [] => gaps.push("parents unknown"),
+        [one] => gaps.push(match one.sex.as_deref() {
+            Some("M") => "mother unknown",
+            Some("F") => "father unknown",
+            _ => "one parent unknown",
+        }),
+        _ => {}
+    }
+    gaps
 }
 
 /// Whom a proposal is about: someone in the tree, or the relatives of someone new
@@ -83,7 +105,7 @@ pub fn all(project: &Project, proposals: &[Proposal]) -> Vec<Progress> {
             [false, false, false] => Stage::New,
             _ => Stage::Partly,
         };
-        all.push(Progress { stage, proven, ..Default::default() });
+        all.push(Progress { stage, proven, gaps: gaps(p, &project.people), ..Default::default() });
     }
     for log in &project.logs {
         let Some(progress) = log.person.map(|i| &mut all[i]) else { continue };
@@ -113,7 +135,11 @@ fn stages() {
         person("Child"),
         person("Asked"),
         person("Searched"),
-        Person { proven: [true; 3], ..person("Ready") },
+        Person { proven: [true; 3], parents: vec![7, 8], ..person("Ready") },
+        Person { name: "Father".into(), sex: Some("M".into()), ..person("Father") },
+        Person { name: "Mother".into(), ..person("Mother") },
+        Person { proven: [true; 3], parents: vec![7, 10], birthplace: Some("Hull".into()), ..person("Gaps") },
+        person("Unknown"),
     ];
     let log = |i: usize| Log { person: Some(i), searched: vec![Default::default()], ..Default::default() };
     let asked = Log { questions: vec![Question::default()], ..log(4) };
@@ -132,5 +158,8 @@ fn stages() {
     let captions: Vec<String> = all.iter().map(Progress::caption).collect();
     let expected =
         ["Not researched", "No proof: birth", "Verified", "1 proposal", "1 question", "1 search", "Ready to verify"];
-    assert_eq!(captions, expected);
+    assert_eq!(captions[..7], expected);
+    assert_eq!(captions[9], "Ready, 2 gaps");
+    assert!(all[9].is_ready(), "gaps do not stand in the way");
+    assert_eq!(all[9].gaps, ["birthplace not in the evidence", "mother unknown"]);
 }

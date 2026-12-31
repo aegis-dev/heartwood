@@ -1308,6 +1308,8 @@ mod tests {
         let first = next.lines().nth(1).unwrap();
         assert!(first.contains("Vera Holt") && first.contains("propose the badge"), "{next}");
         assert!(ask("read_person", json!({"id": "Vera Holt"})).contains("propose the badge now"));
+        assert!(first.contains("say in the reason: parents unknown"), "{next}");
+        assert!(ask("read_person", json!({"id": "Vera Holt"})).contains("say in the reason: parents unknown"));
         let badge = json!({"person": "Vera Holt", "verify": true, "reason": "Her baptism", "confidence": "certain"});
         assert!(proposal(&Reader::open(dir.path()).unwrap(), &badge).unwrap().verify);
         std::fs::write(&vera, as_it_was).unwrap();

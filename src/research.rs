@@ -133,7 +133,9 @@ impl Reader {
             let above = above.filter(|above| *above > 0).map(|n| format!(", generation {n} above")).unwrap_or_default();
             let log = progress::log_of(&self.project, *i);
             let state = match now.missing() {
-                missing if missing.is_empty() => "everything is proven in the file: propose the badge".into(),
+                missing if missing.is_empty() => {
+                    format!("everything is proven in the file: propose the badge{}", left_open(&now.gaps))
+                }
                 missing => format!("no evidence yet for: {}", missing.join(", ")),
             };
             let mut about = vec![format!("{}{above}", self.line(*i)), state];
@@ -338,13 +340,14 @@ impl Reader {
         if p.deceased && p.died.is_none() {
             text += "deceased: true\n";
         }
-        text += match (p.verified, p.proven) {
-            (true, _) => "verified: yes\n",
-            (_, [true, true, true]) => {
+        text += &match (p.verified, p.proven) {
+            (true, _) => "verified: yes\n".into(),
+            (_, [true, true, true]) => format!(
                 "verified: no, but the file has evidence for the name, the birth and the parents. If it holds, propose the \
-                 badge now with `verify`.\n"
-            }
-            _ => "verified: no\n",
+                 badge now with `verify`{}.\n",
+                left_open(&progress::gaps(p, self.people()))
+            ),
+            _ => "verified: no\n".to_string(),
         };
         let file = project::document(&project::file(&self.project.path, PEOPLE, &p.id)?)?;
         // what the user or another program has added
@@ -503,6 +506,11 @@ impl Reader {
         ]
         .concat()
     }
+}
+
+/// What to say in a proposal of the badge, which can be given all the same
+fn left_open(gaps: &[&str]) -> String {
+    if gaps.is_empty() { String::new() } else { format!(", and say in the reason: {}", gaps.join(", ")) }
 }
 
 #[cfg(test)]

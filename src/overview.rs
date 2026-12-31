@@ -745,6 +745,8 @@ impl App {
         let facts: Vec<_> = facts.collect();
         let open = Button::new("open-in-tree").small().label("Open in the tree");
         let open = open.on_click(cx.listener(|app, _, window, cx| app.show(View::Tree, window, cx)));
+        let gaps = (now.proven == [true; 3] && !p.verified && !now.gaps.is_empty())
+            .then(|| small(format!("Ready to verify, but: {}", now.gaps.join(", ")), cx));
         let words = if now.proven == [true; 3] {
             say("say-person", "Find relatives", format!("Find relatives of {} in my Heartwood tree.", p.id)).small()
         } else {
@@ -792,7 +794,7 @@ impl App {
             .gap_4()
             .child(div().v_flex().gap_1().child(title(name)).child(small(years(p), cx)))
             .child(div().flex().flex_wrap().gap_2().children(verify).child(words).child(open))
-            .child(div().v_flex().gap_1().children(facts))
+            .child(div().v_flex().gap_1().children(facts).children(gaps))
             .children(parts.into_iter().flatten())
     }
 

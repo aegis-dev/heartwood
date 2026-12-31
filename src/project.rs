@@ -4,6 +4,7 @@
 //! ".md", and that is what [[links]] refer to.
 
 use crate::log::{self, Log};
+use crate::search::Word;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -53,6 +54,8 @@ pub struct Person {
     pub verified: bool,
     /// Which of `PROVEN` have evidence with a source in the file
     pub proven: [bool; 3],
+    /// Is the birthplace in the evidence for the birth?
+    pub birthplace_proven: bool,
     pub photo: Option<String>,
     /// Places in `Project::people`
     pub parents: Vec<usize>,
@@ -239,6 +242,11 @@ pub fn open(dir: &Path) -> Result<Project, String> {
             for (proven, words) in person.proven.iter_mut().zip(PROVEN) {
                 *proven |= words.contains(&about.trim_end_matches('*'));
             }
+            person.birthplace_proven |= match about.trim_end_matches('*') {
+                "birthplace" => true,
+                "born" | "birth" => person.birthplace.as_deref().is_some_and(|place| names_place(line, place)),
+                _ => false,
+            };
         }
         if person.verified && !linked(evidence(text)).any(cites) {
             person.verified = false;
@@ -305,6 +313,13 @@ fn section(text: &str, heading: &str) -> Option<Range<usize>> {
         at = end;
     }
     found
+}
+
+/// Is a place, or the village it begins with, in a line of evidence, also in the spelling of another language?
+fn names_place(line: &str, place: &str) -> bool {
+    let words = Word::all(place.split(',').next().unwrap_or_default());
+    let folded = fold(line);
+    !words.is_empty() && words.iter().all(|word| word.is_in(&folded) || word.sounds_in(line))
 }
 
 fn evidence(text: &str) -> &str {
@@ -840,6 +855,14 @@ mod tests {
         save(&vera, &vec![], Some("")).unwrap();
         add_lines(&vera, EVIDENCE, &["x".into()]).unwrap();
         assert!(text(dir, "Vera Holt").ends_with("---\n\n## Evidence\n\n- x\n"));
+    }
+
+    #[test]
+    fn birthplace_in_the_evidence() {
+        let named = |line: &str| names_place(line, "Hull, Yorkshire");
+        assert!(named("- born: [[Hull 1926]], page 3"));
+        assert!(!named("- born: [[A list]], birth year only: \"1926\""));
+        assert!(names_place("- born: [[A list]]: \"Каунас\"", "Kaunas"));
     }
 
     #[test]
